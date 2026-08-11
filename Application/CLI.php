@@ -26,12 +26,12 @@ abstract class CLI
 {
     const SYSTEM_SIGNALS = [
         'SIGHUP' => \SIGHUP, 'SIGINT'=> \SIGINT , 'SIGQUIT' => \SIGQUIT, 'SIGILL' => \SIGILL,
-        'SIGTRAP' => \SIGTRAP, 'SIGABRT5' => \SIGABRT, 'SIGBUS' => \SIGBUS, 'SIGFPE' => \SIGFPE,
-        'SIGKILL' => \SIGKILL, 'SIGUSR1' => \SIGUSR1, 'SISEGV' => \SIGSEGV, 'SIGUSR2' => \SIGUSR2,
+        'SIGTRAP' => \SIGTRAP, 'SIGABRT' => \SIGABRT, 'SIGBUS' => \SIGBUS, 'SIGFPE' => \SIGFPE,
+        'SIGKILL' => \SIGKILL, 'SIGUSR1' => \SIGUSR1, 'SIGSEGV' => \SIGSEGV, 'SIGUSR2' => \SIGUSR2,
         'SIGPIPE' => \SIGPIPE, 'SIGALRM' => \SIGALRM, 'SIGTERM' => \SIGTERM, 'SIGSTKFLT' => \SIGSTKFLT,
         'SIGCHLD' => \SIGCHLD, 'SIGCONT' => \SIGCONT, 'SIGSTOP' => \SIGSTOP, 'SIGTSTP' => \SIGTSTP,
         'SIGTTIN' => \SIGTTIN,  'SIGTTOU' => \SIGTTOU, 'SIGURG' => \SIGURG, 'SIGXCPU' => \SIGXCPU,
-        'SIGXFSZ' => \SIGXFSZ, 'SIGVTALRM' => \SIGVTALRM, 'SIGPROF' => SIGPROF, 'SIGWINCH' => \SIGWINCH,
+        'SIGXFSZ' => \SIGXFSZ, 'SIGVTALRM' => \SIGVTALRM, 'SIGPROF' => \SIGPROF, 'SIGWINCH' => \SIGWINCH,
         'SIGIO' => \SIGPOLL, 'SIGPWR' => \SIGPWR, 'SIGSYS' => \SIGSYS,
 //        'SIGRTMIN' => 34,
 //        'SIGRTMIN+1' => 35, 'SIGRTMIN+2' => 36, 'SIGRTMIN+3' => 37, 'SIGRTMIN+4' => 38,
@@ -179,7 +179,7 @@ abstract class CLI
             case 'cfg':
                 $value = $this->cfg;
                 break;
-            case (strpos($name, 'db') === 0 ? true: false):
+            case (strpos(strtolower($name), 'db') === 0 ? true: false):
                 $value = isset($this->{$name}) ? $this->{$name} : ($this->{$name} = new \Application\PDA($this->cfg->{$name}));
                 break;
             default:
@@ -302,7 +302,7 @@ abstract class CLI
         $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
         $pid = pcntl_fork();
 
-        if (!$opt & self::FORK_INFINITY || $timeout > 0) $this->max_forks--;
+        if (!($opt & self::FORK_INFINITY) || $timeout > 0) $this->max_forks--;
         if ($pid == -1) {
             trigger_error('Could not launch new job, exiting', E_USER_WARNING);
             return false;

@@ -205,17 +205,17 @@ class IO
      */
     static function rest(string $method, string $url, $data, $opt=[])
     {
-        if ($method === 'RAW') return @file_get_contents($url . (strpos('?', $url) === FALSE ? '?' : '&') . \Application\Request::http_build_query($data));
+        if ($method === 'RAW') return @file_get_contents($url . (strpos($url, '?') === FALSE ? '?' : '&') . \Application\Request::http_build_query($data));
         if (!filter_var($url, FILTER_VALIDATE_URL)) return ['result'=>'error', 'message'=>'Wrong URL!'];
             if (!in_array(strtoupper($method), ['GET', 'DELETE', 'POST', 'PUT'])) return ['result' => 'error', 'message' => 'Wrong Method!'];
             if (isset($opt['http']) && isset($opt['http']['header']) && is_array($opt['http']['header'])) {
                 $opt['http']['header'] = implode("\r\n", $opt['http']['header']);
             }
-            $is_json = isset($opt['http']) && isset($opt['http']['header']) ? strpos('json', $opt['http']['header']) !== false : false;
+            $is_json = isset($opt['http']) && isset($opt['http']['header']) ? strpos($opt['http']['header'], 'json') !== false : false;
             if (is_array($data)) {
                 if (!$is_json) {
                     if (in_array($method, ['GET', 'DELETE'])) {
-                        $url .= (strpos('?', $url) === FALSE ? '?' : '&') . http_build_query($data); //,'Prefix','&',PHP_QUERY_RFC3986);
+                        $url .= (strpos($url, '?') === FALSE ? '?' : '&') . http_build_query($data); //,'Prefix','&',PHP_QUERY_RFC3986);
                         $data = '';
                     } else {
                         $data = http_build_query($data); //,'','&',PHP_QUERY_RFC3986);
@@ -376,15 +376,15 @@ class IO
      */
     static function rebuildParams(array $a, &$r, $key = null):array
     {
-        function rebuild(array $a, &$r, $key = null)
+        $rebuild = function (array $a, &$r, $key = null) use (&$rebuild)
         {
             foreach ($a as $k => $v)
                 if (!is_array($v))
-                    $r[$key ? $key . \Application\PHPRoll::KEY_SEPARATOR . $k : $k] = $v;
+                    $r[$key ? $key . \Application\Parameter::KEY_SEPARATOR . $k : $k] = $v;
                 else
-                    rebuild($v, $r, $key ? $key . \Application\PHPRoll::KEY_SEPARATOR . $k : $k);
-        }
-        rebuild($a, $r, $key); //rebuild($params, $this->params);
+                    $rebuild($v, $r, $key ? $key . \Application\Parameter::KEY_SEPARATOR . $k : $k);
+        };
+        $rebuild($a, $r, $key); //rebuild($params, $this->params);
 
         return $r;
     }

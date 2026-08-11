@@ -402,7 +402,7 @@ class Parameter implements \JsonSerializable
     public function __toJSON($opt = [ 'assoc'=>false, 'mode'=>\Application\Jsonb::JSON_ALWAYS ])
     {
         if (is_callable($this->formatter)) {
-            return call_user_func_array($this->formatter->bindTo($this->params), $this->arguments($this->formatter));
+            return call_user_func_array($this->formatter->bindTo($this), $this->arguments($this->formatter));
         }
 
         return (new \Application\Jsonb($this->value, $opt))->get();
@@ -437,6 +437,7 @@ class Parameter implements \JsonSerializable
                 if (empty($this->value)) {
                     $val = null;
                 } else {
+                    $dt = null;
                     if (preg_match('/^(0|1|2|3)?\d.(0|1)?\d.\d{4}$/', $this->value)) {
                         $dt = implode('-', array_reverse(explode('.', $this->value)));
                     } elseif (preg_match('/^(\d{4}-(0|1)?\d-(0|1|2|3)?\d).*$/', $this->value, $match)) {

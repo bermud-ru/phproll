@@ -54,7 +54,7 @@ abstract class Request
 //            case 'cfg':
 //                $value = $this->cfg;
 //                break;
-            case (strpos($name, 'db') === 0 ? true : false):
+            case (strpos(strtolower($name), 'db') === 0 ? true : false):
                 $value = isset($this->{$name}) ? $this->{$name} : ($this->{$name} = new \Application\PDA($this->cfg->{$name}));
                 break;
         }
@@ -124,7 +124,7 @@ abstract class Request
      */
     protected function initParams()
     {
-        $pairs = explode( '&', $this->$this->RAWRequet());
+        $pairs = explode( '&', $this->RAWRequet());
         $params = [];
         if ($pairs) for ($i=0, $c=count($pairs); $i < $c; $i++) {
             $kv = explode('=', $pairs[$i]);

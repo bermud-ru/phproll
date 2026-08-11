@@ -220,13 +220,13 @@ class PHPRoll extends \Application\Request
         $res = null;
         if ($a) {
             if ($brench) {
-                function recursive(&$z, $b, &$r) {
+                $recursive = function (&$z, $b, &$r) use (&$recursive) {
                     if (is_array($z)) {
                         if (array_key_exists($b, $z)) $r[] = $z[$b];
-                        foreach ($z as &$sub) recursive($sub, $b, $r);
+                        foreach ($z as &$sub) $recursive($sub, $b, $r);
                     }
-                }
-                $res = []; recursive($a, $brench,$res);
+                };
+                $res = []; $recursive($a, $brench,$res);
                 $a = $res;
             }
             if ($context) {
@@ -278,7 +278,7 @@ class PHPRoll extends \Application\Request
                 header('Connection: Upgrade', false);
                 header('Sec-WebSocket-Accept: ' . \Application\WebSocket::accept($this->header['Sec-Websocket-Key']), false);
                 if(isset($params['Sec-WebSocket-Protocol']) || isset($this->header['Sec-WebSocket-Protocol']) && !empty($this->header['Sec-WebSocket-Protocol'])) {
-                    header('Sec-WebSocket-Protocol: ' . $params['Sec-WebSocket-Protocol'] ?? $this->header['Sec-WebSocket-Protocol']);
+                    header('Sec-WebSocket-Protocol: ' . ($params['Sec-WebSocket-Protocol'] ?? $this->header['Sec-WebSocket-Protocol']));
                 }
                 header('Sec-WebSocket-Version: 13', false);
                 $this->set_response_header();
@@ -354,7 +354,7 @@ class PHPRoll extends \Application\Request
                 header('X-XSS-Protection: 1; mode=block');
                 header('X-Content-Type-Options: nosniff');
                 header('Timing-Allow-Origin: *');
-                $pattern = isset($params['file']) ? $params['file'] : $params['pattern'];
+                $pattern = $params['file'] ?? $params['pattern'] ?? null;
                 if ( $pattern ) {
                     try {
                         $context = $this->context($pattern, $params);
@@ -383,6 +383,7 @@ class PHPRoll extends \Application\Request
             echo $this->response('json', ['result' => 'error', 'code' => 500, 'message' => $e->getMessage()]);
             exit;
         } else {
+            $is_view = 1;
             $this->response_header['Action-Status'] = 'SYSTEM ERROR';
             \Application\IO::console_error($e, [1=>['<script>','</script>'],2=>['{%','%}'],3=>['<%','%>']][$is_view]);
         }

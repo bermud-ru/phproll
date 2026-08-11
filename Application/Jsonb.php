@@ -59,7 +59,7 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
         if ( is_null($source) || is_string($source) ) {
             $this->__json = json_decode($source, $this->__assoc, $this->__depth, $this->__options);
             $this->__error = json_last_error();
-            $this->is_decoded = $this->__error !== JSON_ERROR_NONE;
+            $this->is_decoded = $this->__error === JSON_ERROR_NONE;
         } elseif ( is_object($source) ) {
             $this->__assoc = false;
             $this->__json = $source;
@@ -196,11 +196,12 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
     {
         if ( $this->__assoc ) {
             $a = $with && array_key_exists($with, $this->__json) ? $this->__json[$with] : $this->__json;
-            array_walk_recursive($a, function ($item, $key) use ($pattern) { if ($pattern === $key) return $item; });
+            $found = null;
+            array_walk_recursive($a, function ($item, $key) use ($pattern, &$found) { if ($pattern === $key) $found = $item; });
+            return $found;
         } else {
-            return $this->$this->get(($with ? "$with." : '').$pattern);
+            return $this->get(($with ? "$with." : '').$pattern);
         }
-        return null;
     }
 
     /**
@@ -313,8 +314,7 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
      */
     public function __toString(): string
     {
-        return json_encode($this->__assoc ?
-            $this->__json : json_decode($this->__json, true),
+        return json_encode($this->__json,
             JSON_BIGINT_AS_STRING | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     }
 
@@ -327,7 +327,7 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
     #[\ReturnTypeWillChange]
     public function jsonSerialize():mixed
     {
-        return $this->__assoc ? $this->__json : json_decode($this->__json, true);
+        return $this->__json;
     }
 
     /**
@@ -338,7 +338,7 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
      */
     public function __sleep(): array
     {
-        return $this->__assoc ? $this->__json : json_decode($this->__json, true);
+        return $this->__json;
     }
 
     /**
@@ -348,7 +348,7 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
      * @return array
      */
     public function __debugInfo() {
-        return $this->__assoc ? $this->__json : json_decode($this->__json, true);
+        return $this->__json;
     }
 
 }

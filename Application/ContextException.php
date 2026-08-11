@@ -37,14 +37,14 @@ class ContextException extends \Exception {
      */
     public function context($tmpl=null) {
         $context = '';
-        if ( $tmpl || isset($this->config['404']) )  {
-            $context = $this->owner->context($tmpl??$this->config['404'], $this->option);
+        if ( $tmpl || isset($this->option['404']) )  {
+            $context = $this->owner->context($tmpl??$this->option['404'], $this->option);
         } else {
             trigger_error("Application\ContextException::context() template or config['404'] not exist!", E_USER_WARNING);
         }
 
-        if (array_key_exists('grinder', $options) && is_callable($options['grinder'])) {
-            $context = call_user_func_array($options['grinder']->bindTo($this->owner), ['file' => $tmpl, 'contex' => $context,]);
+        if (array_key_exists('grinder', $this->option) && is_callable($this->option['grinder'])) {
+            $context = call_user_func_array($this->option['grinder']->bindTo($this->owner), ['file' => $tmpl, 'contex' => $context,]);
         }
 
         return $context;

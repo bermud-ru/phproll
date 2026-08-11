@@ -372,7 +372,7 @@ class PDA
         $page = intval("{$paginator['page']}");
         $limit = intval("{$paginator['limit']}");
         $total = isset($paginator['total']) ? intval("{$paginator['total']}") : ($limit * $opt[2] + 1);
-        $offset = ($page > $opt[4]) ? ($page-$opt[1]) * $limit : 0;
+        $offset = ($page > $opt[1]) ? ($page-$opt[1]) * $limit : 0;
         $filter['limit'] = $offset + $total;
         return ($page > $opt[1]) ? "(case when count(*) < {$filter['limit']} then count(*) else {$filter['limit']} end)" : 'count(*)';
     }
