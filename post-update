@@ -15,8 +15,8 @@ fi
 export vendor=vendor/bermud-ru/phproll
 export serverRoot=$(pwd)
 export PROJECT=${PWD##*/}
-export DOMAIN=$(jq .install.domain ./composer.json)
-export ADDRESS=$(jq .install.address ./composer.json)
+export DOMAIN=$(jq -r '.install.domain // empty' ./composer.json)
+export ADDRESS=$(jq -r '.install.address // empty' ./composer.json)
 export SSL_path=$(pwd)/etc/pki
 ##########################################################################################
 
@@ -28,7 +28,7 @@ echo "Post-update scripting ..."
 # [ -f $js ] && cp -n $js ./public/js/
 #done
 
-export SELinux=$(sestatus)
+export SELinux=$(sestatus 2>/dev/null | grep -i 'enabled')
 if [ ! -z "$SELinux" ]; then
 printf "WEB context resotre\n"
 chcon -R -t httpd_sys_content_t $serverRoot

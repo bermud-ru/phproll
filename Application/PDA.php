@@ -62,7 +62,7 @@ class PDA
      * @return string|null
      *
      */
-    public static function pg_escape_string(string $s, \PgSql\Connection $con = null): ?string
+    public static function pg_escape_string(string $s, ?\PgSql\Connection $con = null): ?string
     {
        //return (function_exists('pg_escape_string')) ? pg_escape_string($con, $s) : str_replace( "'", "''" , $s);
        return str_replace( "'", "''" , $s);
@@ -139,13 +139,11 @@ class PDA
                 unset($query[$k]);
             }
         } elseif ($query) {
-            preg_match_all('/:([a-zA-Z]+[a-zA-Z0-9\._]*)/', $query, $v);
-            if (isset($v[1])) {
-                foreach ($v[1] as $k => $v) {
-                    str_replace($v, $prefix . $v, $query);
-                    $keys[$v] = $prefix . $v;
-                }
-            }
+            // результат str_replace() раньше терялся, а $v затирался внутри foreach
+            $query = preg_replace_callback('/:([a-zA-Z]+[a-zA-Z0-9\._]*)/', function ($m) use ($prefix, &$keys) {
+                $keys[$m[1]] = $prefix . $m[1];
+                return ':' . $prefix . $m[1];
+            }, $query);
         }
         return $keys;
     }
@@ -159,8 +157,9 @@ class PDA
      * @param array $source
      * @return string
      */
-    static function where(&$where, array &$params=null, array $source=null):string
+    static function where(&$where, ?array &$params=null, ?array $source=null):string
     {
+        if ($where === null || $where === '' || $where === []) return '';
         if (is_array($where)) {
             if ($is_assoc = \Application\Parameter::is_assoc($where)) {
                 $keys = array_keys($where);
@@ -191,11 +190,12 @@ class PDA
                     $key = $jsoned ? strtok($key_original, '-') : str_replace('.','_', $key_original);
 
                     if ($params == null) {
-                        $where[$key] =  $vals[$k] ?? $source = [$k] ?? null;
+                        // было: $source = [$k] — присваивание вместо обращения к $source[$k]
+                        $where[$key] =  $vals[$k] ?? $source[$k] ?? null;
                         if ($key != $k) unset($where[$k]);
                     } else {
 //                        while (array_key_exists($key, $params)) { $key .= '_1'; }
-                        $params[$key] = $vals[$k] ?? $source = $params[$k] ?? null;
+                        $params[$key] = $vals[$k] ?? $source[$k] ?? $params[$k] ?? null;
                     }
 
                     switch ( trim($exp[1]) ) {
@@ -210,7 +210,8 @@ class PDA
                             return "$c $glue ($key_original = $val OR $key_original IS NULL)";
                         case '$^': ; // если пусто подставить <параметр> is null а если есть значение то значение
                             $val = array_key_exists($k, $vals) ? \Application\Parameter::ize($vals[$k], \PDO::NULL_EMPTY_STRING  | self::OBJECT_STRINGIFY | self::ARRAY_STRINGIFY) : null;
-                            if (!empty($val)) break;
+                            // есть значение — обычное сравнение (раньше в SQL попадал оператор '$^')
+                            if (!empty($val)) { $exp[1] = '='; break; }
                         case '^': ;
                             if ($params == null) { unset( $where[$key]); } else { unset($params[$key]); }
                             return "$c $glue $key_original IS NULL";
@@ -236,14 +237,17 @@ class PDA
                             return "$c $glue similarity($key_original, :$key) > 0.5";
                         case '@@': ;
                             return "$c $glue to_tsvector('russian', $key_original::text) @@ to_tsquery(:$key)";
-                        case '>': case '>=': case '<': case '=<': case '=': case '!=':
-//                            return "$c $glue $key_original {$exp[1]} :$key";
+                        case '=<': // в PostgreSQL такого оператора нет
+                            $exp[1] = '<=';
+                            break;
+                        case '>': case '>=': case '<': case '<=': case '=': case '!=': case '<>':
+                            $exp[1] = trim($exp[1]);
                             break;
                         default:
                            $exp[1] = '=';
                     }
 
-                    if ( in_array($exp[0], ['&&','||']) && is_object($where[$key_original])) {
+                    if ( in_array($exp[0], ['&&','||']) && isset($where[$key_original]) && is_object($where[$key_original])) {
                         $and = $exp[0] === '&&' ? 'AND' : 'OR';
                         return "$c $glue ({$where[$key_original]->name} {$exp[1]} :$key $and $key_original {$exp[1]} :$key)";
                     }
@@ -257,7 +261,7 @@ class PDA
         foreach ($keys as $k=>$v) {
             $key = str_replace('.','_', $k);
 //            while (array_key_exists($key, $params)) { $key .= '_1'; }
-            $params[$key] = $source=[$k] ?? $params[$k] ?? null;
+            $params[$key] = $source[$k] ?? $params[$k] ?? null;
         }
 
         return $where;
@@ -311,10 +315,18 @@ class PDA
         $query = $sql;
 
         if (($fields = self::queryParams($sql)) && \Application\Parameter::is_assoc($params) ) {
+            $values = [];
             foreach (array_intersect_key($params, $fields) as $k=>$v) {
-//                $query = str_replace(":$k", is_numeric($value) ? $value : ( $value === null ? 'null' :"'$value'"), $query);
-                $query = str_replace(':' . str_replace('.','_', $k), \Application\Parameter::ize($v,  \Application\PDA::ADDSLASHES | \Application\PDA::QUERY_STRING_QUOTES), $query);
+                $r = \Application\Parameter::ize($v, \Application\PDA::QUERY_STRING_QUOTES);
+                if ($r === null) $r = 'NULL';
+                elseif (is_array($r) || is_object($r)) $r = "'" . self::pg_escape_string(json_encode($r, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)) . "'";
+                $values[str_replace('.','_', $k)] = (string) $r;
             }
+            // одна замена по регулярке: ':id' больше не портит ':id2', а подставленные значения не обрабатываются повторно
+            $query = preg_replace_callback('/:([a-zA-Z]+[a-zA-Z0-9\._]*)/', function ($m) use ($values) {
+                $k = str_replace('.', '_', $m[1]);
+                return array_key_exists($k, $values) ? $values[$k] : $m[0];
+            }, $query);
         }
         return $query;
     }
@@ -334,7 +346,8 @@ class PDA
             $params = array_merge(\Application\PDA::FILTER_DEFAULT, $params);
             $ltd = 0;
             if (isset($params['limit'])) {
-                $ltd = \Application\Parameter::ize($params['limit']);
+                // только целые числа: значение приходит из запроса и подставляется в SQL напрямую
+                $ltd = max(0, intval(\Application\Parameter::ize($params['limit'])));
 //        $limit = " limit $ltd";
 //        $limit = "FETCH NEXT $ltd ROWS ONLY";
                 $limit = "FETCH FIRST $ltd ROW ONLY";
@@ -342,11 +355,11 @@ class PDA
             }
 
             if (isset($params['offset'])) {
-                $offset = ' OFFSET ' . (\Application\Parameter::ize($params['offset'])) . ' ROWS ';
+                $offset = ' OFFSET ' . max(0, intval(\Application\Parameter::ize($params['offset']))) . ' ROWS ';
                 unset($params['offset']);
                 if (isset($params['page'])) unset($params['page']);
             } elseif (isset($params['page'])) {
-                $offset = ' OFFSET ' . (\Application\Parameter::ize($params['page']) * $ltd) . ' ROWS ';
+                $offset = ' OFFSET ' . (max(0, intval(\Application\Parameter::ize($params['page']))) * $ltd) . ' ROWS ';
 //        $offset = ' offset ' . (\Application\Parameter::ize($params['page']) * $ltd);
                 unset($params['page']);
             }
@@ -369,8 +382,8 @@ class PDA
      */
     static function huge_paginator ( array $paginator, array &$filter, $opt=[4,5,10]): string
     {
-        $page = intval("{$paginator['page']}");
-        $limit = intval("{$paginator['limit']}");
+        $page = intval((string)($paginator['page'] ?? 0));
+        $limit = intval((string)($paginator['limit'] ?? self::FILTER_DEFAULT['limit']));
         $total = isset($paginator['total']) ? intval("{$paginator['total']}") : ($limit * $opt[2] + 1);
         $offset = ($page > $opt[1]) ? ($page-$opt[1]) * $limit : 0;
         $filter['limit'] = $offset + $total;
@@ -474,13 +487,13 @@ class PDA
             }
             $this->status = $stmt->execute();
             return $this->status ? $stmt : null;
-        } elseif (isset($opt)) {
-            $keys = $fields ;
+        } elseif (is_array($fields) && count($fields) && is_array($opt) && count($opt)) {
+            $keys = array_values($fields);
             $stmt = $prepare($keys, $opt);
             if (\Application\Parameter::is_assoc($opt)) {
                 $params = array_intersect_key($opt, array_flip($keys));
                 foreach ($keys as $v) {
-                    $stmt->bindValue(':'.str_replace('.','_', $v), \Application\Parameter::ize($params[$v], \PDO::NULL_EMPTY_STRING | self::OBJECT_STRINGIFY | self::ARRAY_STRINGIFY));
+                    $stmt->bindValue(':'.str_replace('.','_', $v), \Application\Parameter::ize($params[$v] ?? null, \PDO::NULL_EMPTY_STRING | self::OBJECT_STRINGIFY | self::ARRAY_STRINGIFY));
                 }
                 $this->status = $stmt->execute();
                 return $this->status ? $stmt : null;
@@ -492,13 +505,16 @@ class PDA
 
         $this->status = true;
         $returning = [];
-        foreach ($opt as $k=>$v){
-            $params = array_intersect_key($v, array_flip($keys));
-            foreach ($keys as $v) {
-                $stmt->bindValue(':'.str_replace('.','_', $v), \Application\Parameter::ize($params[$v], \PDO::NULL_EMPTY_STRING | self::OBJECT_STRINGIFY | self::ARRAY_STRINGIFY));
+        foreach ($opt as $row){
+            if (!is_array($row)) continue;
+            $params = array_intersect_key($row, array_flip($keys));
+            foreach ($keys as $field) {
+                $stmt->bindValue(':'.str_replace('.','_', $field), \Application\Parameter::ize($params[$field] ?? null, \PDO::NULL_EMPTY_STRING | self::OBJECT_STRINGIFY | self::ARRAY_STRINGIFY));
             }
-            $this->status = $this->status && $stmt->execute();
-            if ($returning) $returning[] = $stmt;
+            $ok = $stmt->execute();
+            $this->status = $this->status && $ok;
+            // раньше условие if ($returning) никогда не выполнялось и результат всегда был пустым
+            if ($ok) foreach ($stmt->fetchAll() as $r) $returning[] = $r;
         }
 
         return $this->status ? $returning : null;
@@ -530,21 +546,21 @@ class PDA
         }
         $f = implode(',', array_map(function ($v) { return $v .' = :'. str_replace('.','_', $v); }, $keys));
 
+        if (!is_array($opt)) $opt = [];
         $w = '';
         if (is_string($where)) {
             $w = $this->where($where, $params, $opt);
-        } elseif (\Application\Parameter::is_assoc($where)) {
+        } elseif (is_array($where) && \Application\Parameter::is_assoc($where)) {
             $w = $this->where($where,$params);
         } elseif ($where) {
-            $a = []; foreach ($where as $k=>$v) { $a[$v] = array_key_exists($v, $opt) ? $opt[$v] : (array_key_exists($v,$params) ? $params[$v] : null); }
+            $a = []; foreach ((array)$where as $k=>$v) { $a[$v] = array_key_exists($v, $opt) ? $opt[$v] : (array_key_exists($v,$params) ? $params[$v] : null); }
             $w = $this->where($a,$params);
         }
 
         if (!empty($w)) $w = " WHERE $w";
-        $stmt = $this->prepare("UPDATE $table SET $f $w RETURNING *", $this->opt);
-        foreach ($params as $k=>$v) {
-            $stmt->bindValue(':'.$k, \Application\Parameter::ize($v, \PDO::NULL_EMPTY_STRING | self::OBJECT_STRINGIFY | self::ARRAY_STRINGIFY));
-        }
+        $sql = "UPDATE $table SET $f $w RETURNING *";
+        $stmt = $this->prepare($sql, $this->opt);
+        $this->bindQueryParams($stmt, $sql, $params);
 
         $this->status = $stmt->execute();
         return $this->status ? $stmt : null;
@@ -563,15 +579,42 @@ class PDA
     {
         if ($where instanceof \Application\Parameter) $where = $where->getValue();
         if ($opt instanceof \Application\Parameter) $opt = $opt->getValue();
+        if (!is_array($opt)) $opt = [];
+        if (empty($where)) {
+            // DELETE без условия удалил бы всю таблицу
+            trigger_error("Application\PDA::delete(table=$table) условие WHERE не задано!", E_USER_WARNING);
+            return null;
+        }
         $w = $this->where($where, $opt);
         if (!empty($w)) $w = " WHERE $w";
-        $stmt = $this->prepare("DELETE FROM $table $w RETURNING *", $this->opt);
-        foreach (is_string($where) ? $opt : $where as $k=>$v) {
-            $stmt->bindValue(':'.$k, \Application\Parameter::ize($v, \PDO::NULL_EMPTY_STRING | self::OBJECT_STRINGIFY | self::ARRAY_STRINGIFY));
-        }
+        $sql = "DELETE FROM $table $w RETURNING *";
+        $stmt = $this->prepare($sql, $this->opt);
+        $this->bindQueryParams($stmt, $sql, is_array($where) ? $where : [], $opt);
 
         $this->status = $stmt->execute();
         return $this->status ? $stmt : null;
+    }
+
+    /**
+     * @function bindQueryParams
+     * Привязывает только те параметры, которые реально есть в SQL
+     * (лишний bindValue приводит к PDOException "parameter was not defined")
+     *
+     * @param \PDOStatement $stmt
+     * @param string $sql
+     * @param array ...$sources
+     */
+    protected function bindQueryParams(\PDOStatement $stmt, string $sql, array ...$sources): void
+    {
+        foreach (array_keys(self::queryParams($sql)) as $name) {
+            $value = null;
+            foreach ($sources as $src) {
+                if (array_key_exists($name, $src)) { $value = $src[$name]; break; }
+                $alt = str_replace('_', '.', $name);
+                if (array_key_exists($alt, $src)) { $value = $src[$alt]; break; }
+            }
+            $stmt->bindValue(':' . $name, \Application\Parameter::ize($value, \PDO::NULL_EMPTY_STRING | self::OBJECT_STRINGIFY | self::ARRAY_STRINGIFY));
+        }
     }
 
     /**
@@ -677,12 +720,13 @@ class PDA
     final static function param_wraper($v) {
         switch (gettype($v)) {
             case 'object':
-                if ($v instanceof DateTime) {
-                    $val = "'" . date('Y-m-d H:i:s', $v) . "'" ;
+                // было: DateTime без '\' (искался Application\DateTime) и date() от объекта
+                if ($v instanceof \DateTimeInterface) {
+                    $val = "'" . $v->format('Y-m-d H:i:s') . "'" ;
                     break;
                 }
             case 'array':
-                $val = "'" . json_encode($v, JSON_BIGINT_AS_STRING | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_NUMERIC_CHECK) . "'";
+                $val = "'" . self::pg_escape_string((string) json_encode($v, JSON_BIGINT_AS_STRING | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_NUMERIC_CHECK)) . "'";
                 break;
             case 'NULL':
                 $val = null; // 'null'; // JSON NULL CHECK QOUTER
@@ -700,9 +744,9 @@ class PDA
             case 'string':
             default:
             if ( is_numeric($v) ) {
-                $folat = floatval($v); $val = $v != intval($folat) ? $folat : intval($v);
+                $folat = floatval($v); $val = $folat != intval($folat) ? $folat : intval($v);
             } else {
-                $val = "'".self::pg_escape_string($v)."'";
+                $val = "'".self::pg_escape_string((string)$v)."'";
             }
         }
         return $val;

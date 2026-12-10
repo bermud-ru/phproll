@@ -20,7 +20,12 @@ return [
         ],
         'action'=>function($db, $owner, $params,$acl, $cfg) {
             //            cupsfilter test.txt > test.pdf
-            $path = "{$cfg->basedir}/files/{$params['name']}";
+            $name = (string) $params['name'];
+            // защита от выхода из каталога (../../config.php) и инъекции в заголовки
+            if ($name === '' || basename($name) !== $name || preg_match('/[\x00-\x1f"\\\\]/', $name)) {
+                return ['result' => 'error', 'message' => ['file' => 'Недопустимое имя файла']];
+            }
+            $path = "{$cfg->basedir}/files/{$name}";
             if (!is_file($path)) {
                 $owner->response_header['Action-Status'] =  rawurlencode ("{\"result\":\"error\",\"message\":\"PHP ERROR: file {$params['name']} not exist!\"}");
                 return ['result' => 'error', 'message' => ['file' => "File '{$params['name']}' not exist!"]];
@@ -28,12 +33,13 @@ return [
 
             try {
                 $out = \Application\IO::file_stream($path);
+                if (!$out) throw new \Exception("File '{$name}' can't be opened");
                 $out['name'] = $params['name'];
                 $owner->response_header['Content-Type'] = $out['mime'];
                 $owner->response_header['Content-Disposition'] = 'attachment; filename="' . $params['name'] . '";';
                 $owner->response_header['Content-length'] = $out['size'];
                 $owner->response_header['Action-Status'] = '{"result":"ok"}';
-                \Application\Helper::log($db, 'download',['params'=>$owner->response_header,'user'=>$acl->user_id]);
+                if (class_exists('\\Application\\Helper')) \Application\Helper::log($db, 'download',['params'=>$owner->response_header,'user'=>$acl->user_id]);
                 return ['result'=>'ok', 'Content-Type'=>'file', 'file'=>$out['file']] ;
             } catch (\Exception $e) {
                 $owner->response_header['Action-Status'] =  rawurlencode ("{\"result\":\"error\",\"message\":\"PHP ERROR: file {$e->getMessage()} not exist!\"}");

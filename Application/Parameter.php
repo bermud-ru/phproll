@@ -55,8 +55,9 @@ class Parameter implements \JsonSerializable
         $this->params = &$params;
         foreach ($opt as $k => $v) { if (property_exists($this, $k)) $this->{$k} = $v; }
 
-        $this->raw = isset($params[$this->alias]) ? $params[$this->alias] : (isset($params[$this->name]) ? $params[$this->name] : null);
-        $this->value = is_null($this->raw) ? (is_callable($this->default) ? call_user_func_array($this->default->bindTo($this), $this->arguments($this->default)) : $this->default) : $this->raw;
+        $this->raw = ($this->alias !== null && isset($params[$this->alias])) ? $params[$this->alias] : (($this->name !== null && isset($params[$this->name])) ? $params[$this->name] : null);
+        // Только Closure: строка вроде 'date' или 'time' тоже is_callable(), но это просто значение
+        $this->value = is_null($this->raw) ? (self::isClosure($this->default) ? call_user_func_array($this->default->bindTo($this), $this->arguments($this->default)) : $this->default) : $this->raw;
 
         if (empty($this->validator) && $this->type != 'string') {
             switch (strtolower($this->type)) {
@@ -83,7 +84,8 @@ class Parameter implements \JsonSerializable
                 case '?float':
                     $this->nullable = true;
                 case 'float':
-                    $this->validator = '[\+-]?([0-9]*[.])?[0-9]+';
+                    // раньше не было разделителей: '[' воспринимался как ограничитель и preg_match падал
+                    $this->validator = '/^[+-]?([0-9]*[.])?[0-9]+$/';
                     break;
                 case '?int':
                     $this->nullable = true;
@@ -95,28 +97,40 @@ class Parameter implements \JsonSerializable
             }
         }
 
-        if (is_callable($this->before)) $this->value = call_user_func_array($this->before->bindTo($this), $this->arguments($this->before));
+        if (self::isClosure($this->before)) $this->value = call_user_func_array($this->before->bindTo($this), $this->arguments($this->before));
 
-        if (is_callable($this->required)) $this->required = call_user_func_array($this->required->bindTo($this), $this->arguments($this->required));
+        if (self::isClosure($this->required)) $this->required = call_user_func_array($this->required->bindTo($this), $this->arguments($this->required));
 
         $empty = $this->value === null || $this->value === '';
         if (!$this->nullable && $this->required && $empty) { $this->isValid = false; }
         if ($this->isValid && ($this->validator && !$empty)) {
-            if (is_callable($this->validator)) {
-                $this->isValid = call_user_func_array($this->validator->bindTo($this), $this->arguments($this->validator));
-            } elseif (is_string($this->validator) && !preg_match($this->validator, $this->value)) {
+            if (self::isClosure($this->validator)) {
+                $this->isValid = (bool) call_user_func_array($this->validator->bindTo($this), $this->arguments($this->validator));
+            } elseif (is_string($this->validator) && (!is_scalar($this->value) || !preg_match($this->validator, (string)$this->value))) {
                 $this->isValid = false;
             }
         }
 
         if ($this->isValid) {
-            if (is_callable($this->after)) $this->value = call_user_func_array($this->after->bindTo($this), $this->arguments($this->after));
+            if (self::isClosure($this->after)) $this->value = call_user_func_array($this->after->bindTo($this), $this->arguments($this->after));
             $this->params[$this->key = $this->alias ?? $this->name] = $this;
 //            $this->original = $this->name;
 //        $this->params[($this->alias ? preg_replace('/\(.*\)/U', $this->name , $this->alias) : $this->name)] = $this;
         } else {
-            $this->alert = \Application\IO::replace($opt['message'] ?? self::MESSAGE, ['name' => $this->name, 'value' => $this->value]);
+            $this->alert = \Application\IO::replace($opt['message'] ?? self::MESSAGE, ['name' => $this->name, 'value' => is_scalar($this->value) ? $this->value : json_encode($this->value)]);
         }
+    }
+
+    /**
+     * @function isClosure
+     * Пользовательские обработчики — только замыкания (у строк/массивов нет bindTo())
+     *
+     * @param mixed $v
+     * @return bool
+     */
+    protected static function isClosure($v): bool
+    {
+        return $v instanceof \Closure;
     }
 
     /**
@@ -171,7 +185,7 @@ class Parameter implements \JsonSerializable
         }
 
         $result = &$this->{$name};
-        if (is_callable($result)) {
+        if (self::isClosure($result)) {
             $result = call_user_func_array($result->bindTo($this), $this->arguments($result));
             if ($result === false) {
                 trigger_error("Application\Parameter::$name run time error!", E_USER_WARNING);
@@ -188,7 +202,7 @@ class Parameter implements \JsonSerializable
      * @param callable $fn
      * @return array
      */
-    protected function arguments(callable &$fn): array
+    protected function arguments(callable $fn): array
     {
         return array_map(function ($item) {
             // switch (strtolower($item->name)) {
@@ -240,7 +254,7 @@ class Parameter implements \JsonSerializable
      * @param int $flag
      * @return array
      */
-    public static function filter(array $a, callable $cb = null, $flag = ARRAY_FILTER_USE_BOTH): array
+    public static function filter(array $a, ?callable $cb = null, $flag = ARRAY_FILTER_USE_BOTH): array
     {
         if (is_null($cb)) $cb = function($v) { return ($v instanceof \Application\Parameter) ? !$v->is_null(\PDO::NULL_EMPTY_STRING) : ($v !== null && $v !== ''); };
 
@@ -271,6 +285,8 @@ class Parameter implements \JsonSerializable
      */
     public static function is_assoc(array $a): bool
     {
+        // range(0, -1) === [0, -1], поэтому пустой массив раньше считался ассоциативным
+        if ($a === []) return false;
         return array_keys($a) !== range(0, count($a) - 1);
     }
 
@@ -305,8 +321,11 @@ class Parameter implements \JsonSerializable
      */
     public static function array2str (array $a, $opt=0): ?string
     {
+        $opt = intval($opt);
         $str = implode(self::glue, array_map(function ($v) use($opt) {
-            return (is_array($v) || $v instanceof \Countable) ? self::array2str($v, $opt) : self::ize($v, $opt);
+            if ($v instanceof \Traversable) $v = iterator_to_array($v);
+            $r = is_array($v) ? self::array2str($v, $opt) : self::ize($v, $opt);
+            return is_array($r) ? json_encode($r) : $r;
         }, $a));
         return  ($opt & \Application\PDA::QUERY_ARRAY_SEQUENCE) ? $str : '[' . $str . ']';
     }
@@ -318,13 +337,15 @@ class Parameter implements \JsonSerializable
      */
     public function __toString(): string
     {
-        if (is_callable($this->formatter)) {
-            return call_user_func_array($this->formatter->bindTo($this), $this->arguments($this->formatter));
+        if (self::isClosure($this->formatter)) {
+            return (string) call_user_func_array($this->formatter->bindTo($this), $this->arguments($this->formatter));
         }
 
-        if (is_array($this->value) || $this->value instanceof \Countable) {
+        if (is_array($this->value)) {
             return $this->array2str($this->value, $this->opt);
-        } elseif (($this->opt & \Application\PDA::QUERY_ARRAY_SEQUENCE) && preg_match('/^\s*\[(.*)\]\s*$/', $this->value, $matches) ) {
+        } elseif ($this->value instanceof \Traversable) {
+            return $this->array2str(iterator_to_array($this->value), $this->opt);
+        } elseif ((intval($this->opt) & \Application\PDA::QUERY_ARRAY_SEQUENCE) && is_string($this->value) && preg_match('/^\s*\[(.*)\]\s*$/', $this->value, $matches) ) {
             return $matches ? $matches[1] : $this->value;
         }
 
@@ -338,7 +359,7 @@ class Parameter implements \JsonSerializable
      */
     public function __toInt($opt=null): ?int
     {
-        if ( is_callable($this->formatter) ) {
+        if ( self::isClosure($this->formatter) ) {
             return call_user_func_array($this->formatter->bindTo($this), $this->arguments($this->formatter));
         }
 
@@ -357,7 +378,7 @@ class Parameter implements \JsonSerializable
      */
     public function __toFloat($opt=null): ?float
     {
-        if (is_callable($this->formatter)) {
+        if (self::isClosure($this->formatter)) {
             return call_user_func_array($this->formatter->bindTo($this), $this->arguments($this->formatter));
         }
 
@@ -376,14 +397,16 @@ class Parameter implements \JsonSerializable
      */
     public function __toArray($opt=0): ?array
     {
-        if (is_callable($this->formatter)) return call_user_func_array($this->formatter->bindTo($this), $this->arguments($this->formatter));
+        if (self::isClosure($this->formatter)) return call_user_func_array($this->formatter->bindTo($this), $this->arguments($this->formatter));
 
-        if (is_array($this->value) || $this->value instanceof \Countable) {
-            return array_map(function ($v) use ($opt){ return self::ize($v, $opt); }, $this->value);
+        $opt = intval($opt);
+        $value = $this->value instanceof \Traversable ? iterator_to_array($this->value) : $this->value;
+        if (is_array($value)) {
+            return array_map(function ($v) use ($opt){ return self::ize($v, $opt); }, $value);
         } else {
             if (is_string($this->value)) {
-                // JSON_OBJECT_AS_ARRAY | JSON_INVALID_UTF8_IGNORE
-                if (preg_match('/^\s*\[.*\]\s*$/', $this->value)) return json_decode($this->value, false, 512,JSON_OBJECT_AS_ARRAY | JSON_INVALID_UTF8_IGNORE) ?? null;
+                // assoc = null, чтобы флаг JSON_OBJECT_AS_ARRAY действительно применялся
+                if (preg_match('/^\s*\[.*\]\s*$/', $this->value)) return json_decode($this->value, null, 512,JSON_OBJECT_AS_ARRAY | JSON_INVALID_UTF8_IGNORE);
                 return explode(',', $this->value);
             }
         }
@@ -401,7 +424,7 @@ class Parameter implements \JsonSerializable
      */
     public function __toJSON($opt = [ 'assoc'=>false, 'mode'=>\Application\Jsonb::JSON_ALWAYS ])
     {
-        if (is_callable($this->formatter)) {
+        if (self::isClosure($this->formatter)) {
             return call_user_func_array($this->formatter->bindTo($this), $this->arguments($this->formatter));
         }
 
@@ -412,7 +435,6 @@ class Parameter implements \JsonSerializable
      * \JsonSerializable interface release
      * @return mixed|null
      */
-    #[\ReturnTypeWillChange] 
     public function jsonSerialize(): mixed
     {
 //        return self::ize($this->value);
@@ -426,11 +448,13 @@ class Parameter implements \JsonSerializable
     public function getValue($option=null)
     {
         $opt = $option === null ? $this->opt : $option;
+        // $opt может быть массивом опций Jsonb (для json), а побитовые операции — только с int
+        $flags = is_array($opt) ? 0 : intval($opt);
 
         $val = null;
-        if ($this->isValid) switch (strtolower($this->type)) {
+        if ($this->isValid) switch (strtolower((string)$this->type)) {
             case 'file':
-                $val = new \Application\Jsonb($_FILES[$this->name]);
+                $val = new \Application\Jsonb($_FILES[$this->name] ?? null, ['assoc' => true, 'mode' => \Application\Jsonb::JSON_ALWAYS]);
                 break;
             case '?date':
             case 'date':
@@ -443,24 +467,27 @@ class Parameter implements \JsonSerializable
                     } elseif (preg_match('/^(\d{4}-(0|1)?\d-(0|1|2|3)?\d).*$/', $this->value, $match)) {
                         $dt = $match[1];
                     }
-                    if ($opt & \Application\PDA::QUERY_STRING_QUOTES ) { $val = "'$dt'"; } else { $val = "$dt";}
+                    if ($dt === null) { $val = null; }
+                    elseif ($flags & \Application\PDA::QUERY_STRING_QUOTES ) { $val = "'$dt'"; } else { $val = "$dt";}
                 }
                 break;
+            case '?json':
             case 'json':
                 $val = $this->__toJSON(is_array($opt) ? $opt : ['assoc' => true, 'mode' => \Application\Jsonb::JSON_ALWAYS]);
-                if ( $opt & \Application\PDA::OBJECT_STRINGIFY ) {
+                if ( $flags & \Application\PDA::OBJECT_STRINGIFY ) {
                     $val = json_encode($val, JSON_BIGINT_AS_STRING | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_NUMERIC_CHECK);
                 }
-                if (($opt & \Application\PDA::QUERY_ARRAY_SEQUENCE) && preg_match('/^\s*\[(.*)\]\s*$/', $val, $matches)) {
+                if (($flags & \Application\PDA::QUERY_ARRAY_SEQUENCE) && is_string($val) && preg_match('/^\s*\[(.*)\]\s*$/', $val, $matches)) {
                     $val =  $matches ? $matches[1] : $val;
                 }
                 break;
+            case '?array':
             case 'array':
-                $val = $this->__toArray($opt);
-                if ( $opt & \Application\PDA::OBJECT_STRINGIFY ) {
+                $val = $this->__toArray($flags);
+                if ( $flags & \Application\PDA::OBJECT_STRINGIFY ) {
                     $val = json_encode($val, JSON_BIGINT_AS_STRING | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_NUMERIC_CHECK);
                 }
-                if (($opt & \Application\PDA::QUERY_ARRAY_SEQUENCE) && preg_match('/^\s*\[(.*)\]\s*$/', $val, $matches)) {
+                if (($flags & \Application\PDA::QUERY_ARRAY_SEQUENCE) && is_string($val) && preg_match('/^\s*\[(.*)\]\s*$/', $val, $matches)) {
                     $val =  $matches ? $matches[1] : $val;
                 }
                 break;
@@ -480,11 +507,14 @@ class Parameter implements \JsonSerializable
             case 'string':
             default:
                 $val = $this->__toString();
-                if (empty($val)) {
-                    $val = ($opt & \PDO::NULL_EMPTY_STRING) ?  null : 'null' ;
-                } else {
-                    if ($opt & \Application\PDA::ADDSLASHES) $val = addslashes($val);
-                    if ($opt & \Application\PDA::QUERY_STRING_QUOTES ) $val = "'".\Application\PDA::pg_escape_string($val)."'";
+                // empty() считал строку "0" пустой и превращал её в null
+                if ($val === '') {
+                    $val = ($flags & \PDO::NULL_EMPTY_STRING) ?  null : 'null' ;
+                } elseif ($flags & \Application\PDA::QUERY_STRING_QUOTES ) {
+                    // для SQL-литерала экранируем по правилам PostgreSQL (addslashes здесь не защищает)
+                    $val = "'".\Application\PDA::pg_escape_string($val)."'";
+                } elseif ($flags & \Application\PDA::ADDSLASHES) {
+                    $val = addslashes($val);
                 }
         }
         return $val;
@@ -499,7 +529,8 @@ class Parameter implements \JsonSerializable
      */
     public static function ize ($param, $opt = \PDO::NULL_NATURAL)
     {
-        if (is_callable($param)) return $param;
+        $opt = intval($opt);
+        if ($param instanceof \Closure) return $param;
 
         if ($param instanceof \Application\Parameter) return $param->getValue($param->opt === null ? ($opt | \Application\PDA::ADDSLASHES | \PDO::NULL_EMPTY_STRING) : $param->opt );
 
@@ -524,7 +555,8 @@ class Parameter implements \JsonSerializable
                 if (is_callable($param)) {
                     $val = null;
                 } elseif ($opt & \Application\PDA::OBJECT_STRINGIFY) {
-                    $val = strval($param);
+                    $val = method_exists($param, '__toString') ? strval($param)
+                        : json_encode($param, JSON_BIGINT_AS_STRING | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_NUMERIC_CHECK);
                     if ($opt & \Application\PDA::ADDSLASHES) $val = addslashes($val);
                     if ($opt & \PDO::NULL_EMPTY_STRING) $val = ($val === '' ? null : $val);
                 } else {
@@ -541,9 +573,14 @@ class Parameter implements \JsonSerializable
                         if (json_last_error() === JSON_ERROR_NONE) return ($opt & \Application\PDA::ARRAY_STRINGIFY) ? $param : $val;
                     }
                     $val = strval($param);
-                    if ($opt & \Application\PDA::ADDSLASHES) $val = addslashes($val);
-                    if (empty($val) && $opt & \PDO::NULL_EMPTY_STRING) $val = null;
-                    if ($opt & \Application\PDA::QUERY_STRING_QUOTES)  $val = "'$val'";
+                    if ($val === '' && ($opt & \PDO::NULL_EMPTY_STRING)) {
+                        $val = null;
+                    } elseif ($opt & \Application\PDA::QUERY_STRING_QUOTES) {
+                        // addslashes() не экранирует кавычку для PostgreSQL (standard_conforming_strings) — SQL-инъекция
+                        $val = "'" . \Application\PDA::pg_escape_string($val) . "'";
+                    } elseif ($opt & \Application\PDA::ADDSLASHES) {
+                        $val = addslashes($val);
+                    }
                 }
                 break;
             default:
@@ -592,7 +629,8 @@ class Parameter implements \JsonSerializable
      */
     public function __sleep(): array
     {
-        return [$this->alias ?? $this->name => $this->getValue($this->opt === null ? (\PDO::NULL_NATURAL | \Application\PDA::ADDSLASHES) : $this->opt)];
+        // __sleep() обязан вернуть список ИМЁН свойств
+        return ['name', 'alias', 'key', 'type', 'opt', 'nullable', 'required', 'isValid', 'value', 'raw'];
     }
 
     /**

@@ -28,7 +28,8 @@ class IO
     static function folder_list(string $path, array &$paginator = ['page'=>0, 'limit'=>10] ): array
     {
         $result=[];
-        $files = array_slice(scandir($path),2);
+        if (!is_dir($path)) return $result;
+        $files = array_values(array_diff(scandir($path), ['.', '..']));
 
         $totalSize = 0;
         foreach (new \DirectoryIterator($path) as $file) {
@@ -67,14 +68,16 @@ class IO
 //        $z=new SplFileObject('compress.zlib:///tmp/test.csv.gz','w');
 //        $arr=[['a','b','c'],[1,2,3],[2,4,8],[3,6,9]];
 //        foreach($arr as $f) $z->fputcsv($f);
-        $params = ['file' => fopen('php://memory', 'w')];
+        $params = ['file' => fopen('php://memory', 'w+')];
 //        $opt = ['level' => 6, 'window' => 15, 'memory' => 9];
 //        stream_filter_append($params['file'], 'zlib.deflate', STREAM_FILTER_WRITE, $opt);
-        fputcsv($params['file'], array_keys($rs[0]), ';');
-        # fputcsv ( resource $handle , array $fields [, string $delimiter = "," [, string $enclosure = '"' [, string $escape_char = "\\" ]]] ) : int
-        foreach ($rs as $fields) fputcsv($params['file'], array_values($fields), ';');
-        $info = array_slice(fstat($params['file']), 13);
-        $params['size'] = $info['size'];
+        $rs = array_values($rs);
+        if (count($rs)) {
+            // escape передаём явно: в PHP 8.4 значение по умолчанию устарело
+            fputcsv($params['file'], array_keys((array)$rs[0]), ';', '"', '\\');
+            foreach ($rs as $fields) fputcsv($params['file'], array_values((array)$fields), ';', '"', '\\');
+        }
+        $params['size'] = fstat($params['file'])['size'];
 
         return $params;
     }
@@ -121,11 +124,13 @@ class IO
      */
     static function file_stream(string $source): ?array
     {
+        if (!is_file($source) || !is_readable($source)) return null;
         $params = ['file' => fopen($source, "rb")];
+        if ($params['file'] === false) return null;
         if ($params['file']) {
             $params['size'] = filesize($source);
             $info = pathinfo($source);
-            switch (strtolower($info["extension"])) {
+            switch (strtolower($info["extension"] ?? '')) {
                 case 'pdf':
                     $params['mime'] = 'application/pdf';
                     break;
@@ -147,12 +152,13 @@ class IO
      */
     static function uuid(): string
     {
+        // random_int — криптостойкий генератор (mt_rand предсказуем)
         return sprintf('%04x%04x-%04x-%04x-%04x-%04x%04x%04x',
-            mt_rand(0, 0xffff), mt_rand(0, 0xffff),
-            mt_rand(0, 0xffff),
-            mt_rand(0, 0x0fff) | 0x4000,
-            mt_rand(0, 0x3fff) | 0x8000,
-            mt_rand(0, 0xffff), mt_rand(0, 0xffff), mt_rand(0, 0xffff)
+            random_int(0, 0xffff), random_int(0, 0xffff),
+            random_int(0, 0xffff),
+            random_int(0, 0x0fff) | 0x4000,
+            random_int(0, 0x3fff) | 0x8000,
+            random_int(0, 0xffff), random_int(0, 0xffff), random_int(0, 0xffff)
         );
     }
 
@@ -165,10 +171,9 @@ class IO
      */
     static function crypt(string $key, string $msg): string
     {
+        // mb_ord даёт тот же результат для ASCII и 2-байтовых символов, но корректен и для 3-4-байтовых
         $textToChars = function($txt) {
-            return array_map(function($i) {
-                return mb_detect_encoding($i) === 'UTF-8' ? (ord($i[0]) - 192) * 64 + (ord($i[1]) - 128) : ord($i);
-            }, mb_str_split($txt));// str_split($txt));
+            return array_map('mb_ord', mb_str_split($txt, 1, 'UTF-8'));
         };
         $salt = $textToChars($key);
         $charSet = $textToChars($msg);
@@ -188,7 +193,8 @@ class IO
      */
     static function decrypt(string $key, string $msg): string
     {
-        $salt = array_map(function($i){ return ord($i); }, str_split($key));
+        // ключ разбираем так же, как в crypt() — иначе кириллический ключ не расшифровывался
+        $salt = array_map('mb_ord', mb_str_split($key, 1, 'UTF-8'));
         preg_match_all('/.{1,3}/', $msg, $charSet);
         array_walk($charSet[0], function(&$i) use ($salt) {
             $i = array_reduce($salt, function($a, $b) { return $a ^ $b; }, intval($i, 16));
@@ -206,6 +212,7 @@ class IO
     static function rest(string $method, string $url, $data, $opt=[])
     {
         if ($method === 'RAW') return @file_get_contents($url . (strpos($url, '?') === FALSE ? '?' : '&') . \Application\Request::http_build_query($data));
+        $method = strtoupper($method);
         if (!filter_var($url, FILTER_VALIDATE_URL)) return ['result'=>'error', 'message'=>'Wrong URL!'];
             if (!in_array(strtoupper($method), ['GET', 'DELETE', 'POST', 'PUT'])) return ['result' => 'error', 'message' => 'Wrong Method!'];
             if (isset($opt['http']) && isset($opt['http']['header']) && is_array($opt['http']['header'])) {
@@ -259,18 +266,22 @@ class IO
 
         try {
             $context = stream_context_create($options);
-            $response = @file_get_contents($url, NULL, $context) ;
-            if ( $response ) if ( $is_json ) {
-                $json = json_decode($response, true);
-                $error = json_last_error();
-                return  $error === JSON_ERROR_NONE ? $json : ['result' => 'error', 'code'=> $error, 'content' => $response];
-            } else {
+            $response = @file_get_contents($url, false, $context) ;
+            if ( $response !== false ) {
+                if ( $is_json ) {
+                    $json = json_decode($response, true);
+                    $error = json_last_error();
+                    return  $error === JSON_ERROR_NONE ? $json : ['result' => 'error', 'code'=> $error, 'content' => $response];
+                }
                 return $response;
-            } else {
-                preg_match('{HTTP\/\S*\s(\d{3})}', $http_response_header[0], $match);
-                return ['result' => 'error', 'code'=> $match[1], 'message' => \Application\PHPRoll::HTTP_RESPONSE_CODE[intval($match[1])]];
             }
-            return ['result' => 'error', 'message' => (error_get_last())['message']];
+            $headers = function_exists('http_get_last_response_headers') ? http_get_last_response_headers() : ($http_response_header ?? null);
+            if (!empty($headers) && preg_match('{HTTP\/\S*\s(\d{3})}', $headers[0], $match)) {
+                $code = intval($match[1]);
+                return ['result' => 'error', 'code'=> $code, 'message' => \Application\PHPRoll::HTTP_RESPONSE_CODE[$code] ?? 'HTTP error'];
+            }
+            // соединение не установлено — заголовков ответа нет
+            return ['result' => 'error', 'message' => (error_get_last()['message'] ?? 'Connection failed')];
         } catch (\Exception $e) {
             return ['result' => 'error', 'message' => $e->getMessage()];
         }
@@ -290,20 +301,20 @@ class IO
             function($matches) use($str, $d, $r) {
                 $key = trim($matches[0],"{}");
                 if (array_key_exists($key, $r)) {
-                    $value = is_callable($r[$key]) ? call_user_func_array($r[$key], array_map(function (&$item) use($str, $d, $key) {
+                    $value = $r[$key] instanceof \Closure ? call_user_func_array($r[$key], array_map(function ($item) use($str, $d, $key) {
                         switch (strtolower($item->name)) {
-                            case 'str': $item->value = $str; break;
-                            case 'data': $item->value = $d; break;
-                            case 'key': $item->value = $key; break;
-                            default: $item->value = null;
-                        } return $item->value;
+                            case 'str': return $str;
+                            case 'data': return $d;
+                            case 'key': return $key;
+                            default: return null;
+                        }
                     }, (new \ReflectionFunction($r[$key]))->getParameters())) : $r[$key];
-                } elseif (array_key_exists($key, $d)) {
+                } elseif ($d !== null && array_key_exists($key, $d)) {
                     $value = \Application\Parameter::ize($d[$key],\Application\PDA::ARRAY_STRINGIFY|\Application\PDA::OBJECT_STRINGIFY);
                 } else {
                     $value = $matches[0];
                 }
-                return $value;
+                return is_scalar($value) || $value === null ? (string)$value : json_encode($value, JSON_UNESCAPED_UNICODE);
             }, $str);
     }
 
@@ -353,11 +364,11 @@ class IO
     {
         $s = $src;
         if ($opt & \Application\Request::BASE64) $s = base64_decode($s);
-        preg_match('/^(([a-zA-Z0-9_]+?):)*(.*)$/', $s, $a);
-        $class = $a[2] ? ((strpos($a[2], '\\') !== false) ? $a[2] : __NAMESPACE__ . '\\' .$a[2]) : null;
-        $p = json_decode($a[3], false, 512, JSON_INVALID_UTF8_IGNORE);
-        if (json_last_error() !== JSON_ERROR_NONE) return null;
-        if (class_exists($class)) {
+        if (!is_string($s) || !preg_match('/^(([a-zA-Z0-9_]+?):)*(.*)$/s', $s, $a)) return null;
+        $class = !empty($a[2]) ? __NAMESPACE__ . '\\' . $a[2] : null;
+        $p = json_decode($a[3] ?? '', false, 512, JSON_INVALID_UTF8_IGNORE);
+        if (json_last_error() !== JSON_ERROR_NONE || !is_object($p)) return null;
+        if ($class && class_exists($class)) {
             $o = new $class; foreach (get_object_vars($p) as $k => $v) $o->{$k} = $v;
             return $o;
         }
@@ -397,7 +408,7 @@ class IO
      */
     static function console_error( $e, $tags=['<script>','</script>'])
     {
-        echo $tags[0].' console.error("PHP Exception: "+decodeURIComponent("'.rawurlencode( addslashes($e instanceof \Exception ? $e->getMessage() : strval($e))).'")); '.$tags[1];
+        echo $tags[0].' console.error("PHP Exception: "+decodeURIComponent("'.rawurlencode($e instanceof \Throwable ? $e->getMessage() : strval($e)).'")); '.$tags[1];
     }
 
     /**
@@ -407,7 +418,7 @@ class IO
      */
     static function console_log(string $s, $tags=['<script>','</script>'])
     {
-        echo $tags[0].' console.log(decodeURIComponent("'.rawurlencode(addslashes($s)).'")); '.$tags[1];;
+        echo $tags[0].' console.log(decodeURIComponent("'.rawurlencode($s).'")); '.$tags[1];
     }
 
     /**
@@ -419,7 +430,7 @@ class IO
     static function syslog($msg, $prefix = __DIR__ . DIRECTORY_SEPARATOR . 'log')
     {
         $log_filename = $prefix . '-' . date('j.n.Y');
-        $data = date('Y-m-d H:i:s') . ' - ' . $msg;
+        $data = date('Y-m-d H:i:s') . ' - ' . (is_scalar($msg) ? $msg : json_encode($msg, JSON_UNESCAPED_UNICODE)) . PHP_EOL;
         file_put_contents($log_filename, $data, FILE_APPEND);
     }
 }

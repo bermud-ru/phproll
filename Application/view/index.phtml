@@ -1,9 +1,15 @@
 <?php
 
 namespace Application;
-if (in_array($_SERVER['REQUEST_METHOD'], array('POST','PUT'))) {
-    if ($error) $json(array('result'=>'error', 'message'=> $error['message']));
+$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+if (in_array($method, array('POST','PUT'))) {
+    // $error / $json раньше не определялись — Warning и вызов null как функции
+    if (!empty($error)) {
+        echo json_encode(array('result'=>'error', 'message'=> is_array($error) ? ($error['message'] ?? '') : $error), JSON_UNESCAPED_UNICODE);
+        return;
+    }
 }
+$host = htmlspecialchars($this->header['Host'] ?? ($_SERVER['HTTP_HOST'] ?? ''), ENT_QUOTES);
 
 $title = 'Simple PHP backend script for RIA (Rich Internet Application) / SPA (Single-page Application) frontend';
 $page['GET']['header'][] = <<<EOT
@@ -40,20 +46,19 @@ $page['GET']['body'][] = <<<EOT
                 <button type="button" class="navbar-toggle collapsed">
                     <span class="sr-only">Toggle navigation</span>
                 </button>
-                <a class="navbar-brand" href="//{$self->header['Host']}" ><span class="glyphicon glyphicon-list-alt"></span >&nbsp; PHPRoll framework</a>
+                <a class="navbar-brand" href="//{$host}" ><span class="glyphicon glyphicon-list-alt"></span >&nbsp; PHPRoll framework</a>
             </div>
             <div class="collapse navbar-collapse navbar-right">
                 <ul class="nav navbar-nav">
                     <!-- li><a href="#help">Справка</a></li -->
                     <li class="dropdown"><a class="dropdown-toggle" href="#">
                         <span class="glyphicon glyphicon glyphicon-log-in"></span>&nbsp; Авторизоваться <span class="caret"></span></a>
-                        <ul class="dropdown-menu"><?php /*
+                        <ul class="dropdown-menu">
                             <!--<li class="disabled"><a href="#section41">Настройки</a></li>-->
-                            <!--<li class="disabled"><a href="#section41">Сменить пароль</a></li>--> */ ?>
-                            <li><a href="#" role="logout">Выход</a></li><?php /*
+                            <!--<li class="disabled"><a href="#section41">Сменить пароль</a></li>-->
+                            <li><a href="#" role="logout">Выход</a></li>
                             <!--<li role="separator" class="divider"></li>-->
-                            <!--<li role="help" data-href="{$self->config['root']}/help.html"><a target="_blank">Справка</a></li>-->
-                            <!--<li class="disabled"><a href="#section41">Сообщить о проблеме</a></li>--> */ ?>
+                            <!--<li class="disabled"><a href="#section41">Сообщить о проблеме</a></li>-->
                         </ul>
                     </li>
                 </ul>
@@ -85,5 +90,5 @@ EOT;
 $page['GET']['footer'][] = <<<EOT
 </html>
 EOT;
-array_walk_recursive($page[$_SERVER['REQUEST_METHOD']], function($item){ echo $item; });
+array_walk_recursive($page['GET'], function($item){ echo $item; });
 ?>

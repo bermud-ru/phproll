@@ -12,19 +12,22 @@ namespace Application;
 return array(
     'basedir' => __DIR__,
     'view' => __DIR__.'/Application/view/',
+    '404' => '404.phtml',
 
-    'route' => function($owner, $path)
+    /**
+     * Маршрутизатор. Замыкание привязывается к объекту PHPRoll ($this)
+     * и вызывается как $this->cfg->route($opt) — с ОДНИМ аргументом.
+     * Прежняя сигнатура function($owner, $path) приводила к ArgumentCountError.
+     */
+    'route' => function(array $opt = [])
     {
-        $result = null;
-
-//        if (isset($path[0])) {
-//            switch ($path[0]) {
+//        if (isset($this->path[0])) {
+//            switch ($this->path[0]) {
 //                case 'login':
-//                    $result = $owner->responce('json', ['result'=>'ok', 'data'=>$owner->params['login']]);
-//                    break;
+//                    return $this->response('json', ['result'=>'ok', 'data'=>$this->params->get('login', null)]);
 //            }
 //        }
-        return $result;
+        // По умолчанию: мастер-шаблон index.phtml + вложенный шаблон по пути запроса
+        return $this->response('view', ['pattern' => $this->getPattern(['script' => 'index'])]);
     }
 );
-?>

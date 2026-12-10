@@ -13,7 +13,7 @@
 
 namespace Application;
 
-#[AllowDynamicProperties]
+#[\AllowDynamicProperties]
 abstract class Request
 {
     public $cfg = null;
@@ -21,6 +21,7 @@ abstract class Request
     public $response_header = [];
     public $params = [];
     public $uri = null;
+    public $path = [];
 
     const DEFAULT = 1;
     const BASE64 = 2;
@@ -35,7 +36,11 @@ abstract class Request
     public function __construct(array $params, ?array $header = null)
     {
         $this->cfg = new \Application\Jsonb($params, ['owner' => $this]);
-        $this->uri = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+        $this->uri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+        // Сегменты пути без пустых элементов и без '.'/'..' (защита от выхода за каталог шаблонов)
+        $this->path = array_values(array_filter(explode('/', $this->uri), function ($v) {
+            return $v !== '' && $v !== '.' && $v !== '..';
+        }));
         $this->header = $header ?? self::getallheaders();
         $this->initParams();
     }
@@ -93,10 +98,16 @@ abstract class Request
         if (function_exists('getallheaders')) return getallheaders();
 
         $headers = [];
-        foreach ($_SERVER as $name => $value)
-            if ((substr($name, 0, 5) == 'HTTP_') || ($name == 'CONTENT_TYPE') || ($name == 'CONTENT_LENGTH'))
-                $headers[str_replace([' ', 'Http'], ['-', 'HTTP'],
-                    ucwords(strtolower(str_replace('_', ' ', substr($name, 5)))))] = $value;
+        foreach ($_SERVER as $name => $value) {
+            if (strpos($name, 'HTTP_') === 0) {
+                $key = substr($name, 5);
+            } elseif ($name === 'CONTENT_TYPE' || $name === 'CONTENT_LENGTH') {
+                $key = $name; // у этих заголовков нет префикса HTTP_
+            } else {
+                continue;
+            }
+            $headers[str_replace(' ', '-', ucwords(strtolower(str_replace('_', ' ', $key))))] = $value;
+        }
 
         return $headers;
     }
@@ -108,11 +119,11 @@ abstract class Request
      */
     protected function RAWRequet()
     {
-        switch ($_SERVER['REQUEST_METHOD']) {
-            case 'PUT': case "POST":
+        switch ($_SERVER['REQUEST_METHOD'] ?? 'GET') {
+            case 'PUT': case 'POST': case 'PATCH':
                 return file_get_contents('php://input');
             case 'GET': case 'DELETE': default:
-                return parse_url($_SERVER['REQUEST_URI'], PHP_URL_QUERY);
+                return parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_QUERY);
         }
     }
 
@@ -124,16 +135,19 @@ abstract class Request
      */
     protected function initParams()
     {
-        $pairs = explode( '&', $this->RAWRequet());
+        $raw = (string) $this->RAWRequet();
         $params = [];
-        if ($pairs) for ($i=0, $c=count($pairs); $i < $c; $i++) {
-            $kv = explode('=', $pairs[$i]);
-            if (!array_key_exists($kv[0], $params)) {
-                $params[$kv[0]] = $kv[1];
-            } else if (is_array($params[$kv[0]])) {
-                $params[$kv[0]][] = $kv[1];
+        if ($raw !== '') foreach (explode('&', $raw) as $pair) {
+            if ($pair === '') continue;
+            $kv = explode('=', $pair, 2);
+            $k = urldecode($kv[0]);
+            $v = isset($kv[1]) ? urldecode($kv[1]) : '';
+            if (!array_key_exists($k, $params)) {
+                $params[$k] = $v;
+            } else if (is_array($params[$k])) {
+                $params[$k][] = $v;
             } else {
-                $params[$kv[0]] = [$params[$kv[0]], $kv[1]];
+                $params[$k] = [$params[$k], $v];
             }
         }
 
@@ -183,10 +197,10 @@ abstract class Request
     /**
      * Crash handler
      *
-     * @param \Exception $e
+     * @param \Throwable $e
      * @return mixed
      */
-    abstract function crash(\Exception $e);
+    abstract function crash(\Throwable $e);
 
     /**
      * run Abstract method

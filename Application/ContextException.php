@@ -27,7 +27,7 @@ class ContextException extends \Exception {
         $this->owner = $owner;
         $this->option = $options;
         $p = is_array($pattern) ? implode(', ', $pattern) : $pattern;
-        parent::__construct(get_class($owner) . " contex $p not exist!", $options['code']??'404', null);
+        parent::__construct(get_class($owner) . " contex $p not exist!", (int)($options['code'] ?? 404), null);
     }
 
     /**
@@ -43,8 +43,9 @@ class ContextException extends \Exception {
             trigger_error("Application\ContextException::context() template or config['404'] not exist!", E_USER_WARNING);
         }
 
-        if (array_key_exists('grinder', $this->option) && is_callable($this->option['grinder'])) {
-            $context = call_user_func_array($this->option['grinder']->bindTo($this->owner), ['file' => $tmpl, 'contex' => $context,]);
+        if (isset($this->option['grinder']) && $this->option['grinder'] instanceof \Closure) {
+            // позиционные аргументы: в PHP 8 строковые ключи стали бы именованными аргументами
+            $context = call_user_func_array($this->option['grinder']->bindTo($this->owner), [$tmpl, $context]);
         }
 
         return $context;

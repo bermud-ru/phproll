@@ -52,8 +52,15 @@
     "ext-zend-opcache": "*",
     "ext-json": "*",
     "ext-pdo": "*",
+    "ext-pdo_pgsql": "*",
     "ext-mbstring": "*",
     "ext-pgsql": "*"
+  },
+
+  "suggest": {
+    "bermud-ru/phpsocket": "Application\\Socket — обмен данными между воркерами CLI::fork(FORK_EXCHANGE) и WebSocket-сервер (без пакета используется встроенный минимальный Socket)",
+    "ext-pcntl": "Application\\CLI::fork() — многопроцессные задачи",
+    "ext-posix": "Application\\CLI — проверка запущенного процесса по pid-файлу"
   },
 
   "config": {

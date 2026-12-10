@@ -28,6 +28,8 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
     protected $__options = 0;
     protected $__mode = self::JSON_STRICT;
     protected $__owner = null;
+    protected $__keys = [];
+    protected $__pos = 0;
 
     public $is_decoded = false;
 
@@ -49,14 +51,17 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
                     $this->__assoc = boolval($v);
                     break;
                 case 'depth': case 'options': case 'mode':
-                    $this->{'__'.$k} = intval($v);
+                    $this->{'__'.strtolower($k)} = intval($v);
                     break;
                 default:
                     if (property_exists($this, $k)) $this->{$k} = $v;
             }
         }
 
-        if ( is_null($source) || is_string($source) ) {
+        if ( is_null($source) ) {
+            // json_decode(null) устарел в PHP 8.1 и всегда давал синтаксическую ошибку
+            $this->__json = $this->__assoc ? [] : new \stdClass();
+        } elseif ( is_string($source) ) {
             $this->__json = json_decode($source, $this->__assoc, $this->__depth, $this->__options);
             $this->__error = json_last_error();
             $this->is_decoded = $this->__error === JSON_ERROR_NONE;
@@ -66,10 +71,12 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
         } elseif ( is_array($source) ) {
             $this->__assoc = true;
             $this->__json = $source;
+        } else {
+            $this->__error = JSON_ERROR_SYNTAX;
         }
 
         if ($this->__error !== JSON_ERROR_NONE) if ( $this->__mode & self::JSON_STRICT ) {
-            throw new \Exception(__CLASS__." $source can't build JSON " . ($this->__assoc ? "assoc array!" : "object!"));
+            throw new \Exception(__CLASS__." " . (is_scalar($source) ? $source : gettype($source)) . " can't build JSON " . ($this->__assoc ? "assoc array!" : "object!"));
         } else {
             $this->__json = $this->__assoc ? [] : new \stdClass();
         }
@@ -82,16 +89,20 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
      */
     public function count(): int
     {
-        return $this->__assoc ? count($this->__json) :  0;
+        if (is_array($this->__json)) return count($this->__json);
+        if (is_object($this->__json)) return count(get_object_vars($this->__json));
+        return 0;
     }
 
     /**
+     * Итерация по снимку ключей: reset()/next() для объектов устарели в PHP 8.1
      * @method \Iterator
-     * @return mixed
      */
     public function rewind(): void 
     {
-        reset($this->__json);
+        $this->__keys = is_array($this->__json) ? array_keys($this->__json)
+            : (is_object($this->__json) ? array_keys(get_object_vars($this->__json)) : []);
+        $this->__pos = 0;
     }
 
     /**
@@ -100,7 +111,10 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
      */
     public function current(): mixed
     {
-        return \Application\Parameter::ize(current($this->__json), \PDO::NULL_EMPTY_STRING);
+        $k = $this->__keys[$this->__pos] ?? null;
+        if ($k === null) return null;
+        $v = is_array($this->__json) ? $this->__json[$k] : $this->__json->{$k};
+        return \Application\Parameter::ize($v, \PDO::NULL_EMPTY_STRING);
     }
 
     /**
@@ -109,12 +123,12 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
      */
     public function key(): mixed
     {
-        return (string) key($this->__json);
+        return (string) ($this->__keys[$this->__pos] ?? '');
     }
 
     public function next(): void 
     {
-        next($this->__json);
+        $this->__pos++;
     }
 
     /**
@@ -123,7 +137,17 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
      */
     public function valid(): bool 
     {
-        return key($this->__json) !== null;
+        return isset($this->__keys[$this->__pos]);
+    }
+
+    /**
+     * Есть ли поле в контейнере (безопасно для любых типов)
+     */
+    protected static function has($src, $field): bool
+    {
+        if (is_array($src)) return array_key_exists($field, $src);
+        if (is_object($src)) return property_exists($src, (string)$field);
+        return false;
     }
 
     /**
@@ -136,24 +160,25 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
      * @return array|mixed|\stdClass|string|null
      * @throws \Exception
      */
-    protected function getParam ($fields, $src, $default=null)
+    protected function getParam ($fields, $src, $default=null, ?bool $strict=null)
     {
-        $fx = is_array($fields) ? $fields : explode(\Application\Parameter::KEY_SEPARATOR, $fields);
+        $strict = $strict ?? (bool)($this->__mode & self::JSON_STRICT);
+        $fx = is_array($fields) ? $fields : explode(\Application\Parameter::KEY_SEPARATOR, (string)$fields);
 
         if (count($fx) > 1) {
             $field = array_shift($fx);
-            if ( $this->__assoc ? array_key_exists($field, $src) : property_exists($src, $field) ) {
-                return $this->getParam($fx, $this->__assoc ? $src[$field] : $src->{$field}, $default);
-            } elseif ( $this->__mode & self::JSON_STRICT ) {
-                throw new \Exception("\Application\Jsonb param($field) not foudnd!");
+            if ( self::has($src, $field) ) {
+                return $this->getParam($fx, is_array($src) ? $src[$field] : $src->{$field}, $default, $strict);
+            } elseif ( $strict ) {
+                throw new \Exception("\Application\Jsonb param($field) not found!");
             }
             return $default;
         }
        
-        if ( $this->__assoc ? array_key_exists($fx[0], $src) : property_exists($src, $fx[0]) ) {
-            return $this->__assoc ? $src[$fx[0]] : $src->{$fx[0]};
-        } elseif ( $this->__mode & self::JSON_STRICT ) {
-            throw new \Exception("\Application\Jsonb param ({$fx[0]}) not foudnd!");
+        if ( self::has($src, $fx[0]) ) {
+            return is_array($src) ? $src[$fx[0]] : $src->{$fx[0]};
+        } elseif ( $strict ) {
+            throw new \Exception("\Application\Jsonb param ({$fx[0]}) not found!");
         }
         return $default;
     }
@@ -168,12 +193,14 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
      */
     public function get ($fields=null, $default=null, $excludeEmpty=false)
     {
+        // Явно переданное значение по умолчанию отключает исключение строгого режима
+        $strict = func_num_args() > 1 ? false : null;
         if (is_string($fields)) {
-            return $this->getParam($fields, $this->__json, $default);
+            return $this->getParam($fields, $this->__json, $default, $strict);
         } elseif (is_array($fields)) {
             $fields = array_flip($fields);
             foreach ($fields as $k => $v) {
-                $fields[$k] = $this->getParam($k, $this->__json, is_array($default) ? $default[$k] : null);
+                $fields[$k] = $this->getParam($k, $this->__json, is_array($default) ? ($default[$k] ?? null) : null, $strict);
                 if ($excludeEmpty && (is_null($f=\Application\Parameter::ize($fields[$k], \PDO::NULL_EMPTY_STRING)) || $f === '')) unset($fields[$k]);
             }
             return $fields;
@@ -192,7 +219,7 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
      * @param string|null $with
      * @return mixed|null
      */
-    public function find (string $pattern, string $with = null)
+    public function find (string $pattern, ?string $with = null)
     {
         if ( $this->__assoc ) {
             $a = $with && array_key_exists($with, $this->__json) ? $this->__json[$with] : $this->__json;
@@ -278,6 +305,27 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
     }
 
     /**
+     * @magicmethod __isset — без него `$jsonb->key ?? $default` и isset($jsonb->key) ВСЕГДА давали false
+     * (так, например, вкладка из `$this->params->tab ?? 1` никогда не читалась)
+     *
+     * @param string $name
+     * @return bool
+     */
+    public function __isset($name): bool
+    {
+        return self::has($this->__json, $name) && (is_array($this->__json) ? $this->__json[$name] : $this->__json->{$name}) !== null;
+    }
+
+    /**
+     * @magicmethod __unset
+     * @param string $name
+     */
+    public function __unset($name): void
+    {
+        $this->delete($name);
+    }
+
+    /**
      * @magicmethod __get Native property
      *
      * @param $name
@@ -300,8 +348,10 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
     {
         $fn = $this->get($name);
 
-        if ( is_callable($fn) ) {
+        if ( $fn instanceof \Closure ) {
             return is_null($this->__owner) ? call_user_func_array($fn, $arguments) : call_user_func_array($fn->bindTo($this->__owner), $arguments);
+        } elseif ( is_object($fn) && is_callable($fn) ) {
+            return call_user_func_array($fn, $arguments);
         }
 
         throw new \Exception("\Application\Jsonb->$name() method not foudnd!");
@@ -314,7 +364,7 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
      */
     public function __toString(): string
     {
-        return json_encode($this->__json,
+        return (string) json_encode($this->__json,
             JSON_BIGINT_AS_STRING | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     }
 
@@ -324,7 +374,6 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
      *
      * @return mixed|null
      */
-    #[\ReturnTypeWillChange]
     public function jsonSerialize():mixed
     {
         return $this->__json;
@@ -338,7 +387,8 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
      */
     public function __sleep(): array
     {
-        return $this->__json;
+        // __sleep() обязан вернуть список ИМЁН свойств, а не данные
+        return ['__json', '__error', '__assoc', '__depth', '__options', '__mode', 'is_decoded'];
     }
 
     /**
@@ -348,7 +398,7 @@ class Jsonb implements \JsonSerializable, \Countable, \Iterator
      * @return array
      */
     public function __debugInfo() {
-        return $this->__json;
+        return is_array($this->__json) ? $this->__json : (is_object($this->__json) ? get_object_vars($this->__json) : ['value' => $this->__json]);
     }
 
 }

@@ -22,7 +22,7 @@ namespace Application;
  *
  * @package Application
  */
-#[AllowDynamicProperties]
+#[\AllowDynamicProperties]
 class PHPRoll extends \Application\Request
 {
     const FRAMEWORK = 'PHPRoll';
@@ -52,8 +52,7 @@ class PHPRoll extends \Application\Request
     {
         parent::__construct($params, $header);
         $this->file = pathinfo(__FILE__, PATHINFO_BASENAME);
-        $this->query_type = isset($this->header['Xhr-Version']) ? ($this->header['Content-Type'] === 'text/x-template' ? '#': '@') : '';
-//            $this->path = array_filter(explode("/", substr($this->uri, 1)));
+        $this->query_type = isset($this->header['Xhr-Version']) ? (($this->header['Content-Type'] ?? '') === 'text/x-template' ? '#': '@') : '';
     }
 
     /**
@@ -64,8 +63,8 @@ class PHPRoll extends \Application\Request
      */
     protected function route(array $opt = [])
     {
-        if (isset($opt['route']) && is_callable($opt['route']))
-            return call_user_func_array($opt['route']->bindTo($this), @is_array($opt['params']) ? $opt['params'] : []);
+        if (isset($opt['route']) && $opt['route'] instanceof \Closure)
+            return call_user_func_array($opt['route']->bindTo($this), isset($opt['params']) && is_array($opt['params']) ? array_values($opt['params']) : []);
 
         return $this->cfg->route($opt);
     }
@@ -76,12 +75,15 @@ class PHPRoll extends \Application\Request
      */
     protected function initParams()
     {
-        if (strpos($_SERVER['CONTENT_TYPE'], 'multipart/form-data') !== FALSE) {
+        $type = $_SERVER['CONTENT_TYPE'] ?? '';
+        if (strpos($type, 'multipart/form-data') !== FALSE) {
             $params = $_POST;
-        } else if (strpos($_SERVER['CONTENT_TYPE'], 'json') !== FALSE) {
-            $params = json_decode($this->RAWRequet(), true);
+        } else if (strpos($type, 'json') !== FALSE) {
+            $params = json_decode((string) $this->RAWRequet(), true);
+            if (!is_array($params)) $params = [];
         } else {
-            mb_parse_str($this->RAWRequet() ?? '', $params);
+            $params = [];
+            mb_parse_str((string) $this->RAWRequet(), $params);
         }
 
         $this->params = new \Application\Jsonb($params, ['owner'=> $this, 'assoc'=>true, 'mode'=>\Application\Jsonb::JSON_ALWAYS]);
@@ -104,10 +106,13 @@ class PHPRoll extends \Application\Request
         $name = [];
         $path = $this->cfg->get('view',__DIR__ . DIRECTORY_SEPARATOR );
 
-        $param = is_array($param) ? $param : [$param];
+        $param = array_values(array_filter(is_array($param) ? $param : [$param], function ($v) {
+            return is_scalar($v) && $v !== '' && $v !== '.' && $v !== '..';
+        }));
+        if (!count($param)) return $script !== null ? [$script . $ext] : [];
         if (count($param) ) {
             foreach ($param as $k => $v) {
-                $tmpl = $prefix . $v . (strpos($v, $ext) ? '' : $ext);
+                $tmpl = $prefix . $v . (str_ends_with((string)$v, $ext) ? '' : $ext);
                 if (file_exists($path . $tmpl)) $name[] = $tmpl;
                 $prefix .= $v . DIRECTORY_SEPARATOR;
             }
@@ -131,10 +136,11 @@ class PHPRoll extends \Application\Request
      */
     public function getPattern(array $opt)
     {
-        switch ($_SERVER['REQUEST_METHOD'])
+        switch ($_SERVER['REQUEST_METHOD'] ?? 'GET')
         {
             case 'PUT': case 'POST':
-                $result = $this->tpl(key($this->params->get()), $opt);
+                $p = $this->params instanceof \Application\Jsonb ? $this->params->get() : $this->params;
+                $result = $this->tpl(is_array($p) ? key($p) : null, $opt);
                 break;
             case 'GET': case 'DELETE': default:
                 $result = $this->tpl($this->path, $opt);
@@ -164,13 +170,18 @@ class PHPRoll extends \Application\Request
             $keys = [];
             foreach ($pattern as $x => $y) {
                 $keys[] = $key = isset($bound[$x]) ? $y : $x;
-                $options['include'][$depth][$key] = $this->context($y, $options, $x, ++$depth);
+                // Результат вложенного уровня хранится на глубине depth+1 (шаблоны читают его как
+                // $include[2]['app.phtml']). Исходный код делал это неявно через `++$depth` в правой части присваивания
+                // (индекс слева читается уже ПОСЛЕ инкремента), из-за чего каждый следующий ключ-сосед уезжал ещё глубже.
+                $child = $depth + 1;
+                $options['include'][$child][$key] = $this->context($y, $options, $x, $child);
             }
             return count($keys) ? $this->context($keys, $options) : null;
         } else {
             $p = array_reverse($is_set ? $pattern : [$pattern]);
         }
 
+        $context = null;
         $count = count($p) - 1;
         foreach ($p as $k => $f) {
             $file = (preg_match('/^\\' . DIRECTORY_SEPARATOR . '.+$/i', $f)) ? $f : $path . $f;
@@ -181,10 +192,18 @@ class PHPRoll extends \Application\Request
 
             $context = null;
             if ($file && is_file($file)) {
-                extract($options); ob_start(); require_once($file);
-                $context = ob_get_clean();
-                if (array_key_exists('grinder', $options) && is_callable($options['grinder'])) {
-                    $context = call_user_func_array($options['grinder']->bindTo($this), ['file' => $f, 'contex' => $context, 'depth' => $depth, 'assoc_index' => $assoc_index]);
+                // Шаблон исполняется в изолированной области видимости: ключи $options
+                // (например 'file' в ветке xml) больше не затирают локальные $file/$path метода.
+                // require, а не require_once: один и тот же шаблон может понадобиться несколько раз (например, 404)
+                $context = (function ($__file, $__options) {
+                    $self = $this;
+                    extract($__options);
+                    ob_start();
+                    require($__file);
+                    return ob_get_clean();
+                })($file, $options);
+                if (isset($options['grinder']) && $options['grinder'] instanceof \Closure) {
+                    $context = call_user_func_array($options['grinder']->bindTo($this), [$f, $context, $depth, $assoc_index]);
                 }
             } else {
                 // Transformatin wiews
@@ -248,7 +267,7 @@ class PHPRoll extends \Application\Request
      */
     public function response(string $type, $params = null)
     {
-        $code = $params['code'] ?? 200;
+        $code = is_array($params) ? ($params['code'] ?? 200) : 200;
         if (array_key_exists($code, \Application\PHPRoll::HTTP_RESPONSE_CODE))  {
             header("HTTP/1.1 {$code} " . \Application\PHPRoll::HTTP_RESPONSE_CODE[$code], false);
         }
@@ -276,7 +295,8 @@ class PHPRoll extends \Application\Request
                 header('Sec-WebSocket-Location:', false);
                 header('Upgrade: websocket', false);
                 header('Connection: Upgrade', false);
-                header('Sec-WebSocket-Accept: ' . \Application\WebSocket::accept($this->header['Sec-Websocket-Key']), false);
+                if (!class_exists('\\Application\\WebSocket')) throw new \RuntimeException('Application\\WebSocket class not found!');
+                header('Sec-WebSocket-Accept: ' . \Application\WebSocket::accept($this->header['Sec-Websocket-Key'] ?? ''), false);
                 if(isset($params['Sec-WebSocket-Protocol']) || isset($this->header['Sec-WebSocket-Protocol']) && !empty($this->header['Sec-WebSocket-Protocol'])) {
                     header('Sec-WebSocket-Protocol: ' . ($params['Sec-WebSocket-Protocol'] ?? $this->header['Sec-WebSocket-Protocol']));
                 }
@@ -286,13 +306,12 @@ class PHPRoll extends \Application\Request
 
             case 'json':
                 header('Content-Description: json data container');
-                header('Content-Type: Application/json; charset=utf-8;');
+                header('Content-Type: application/json; charset=utf-8');
                 header('Access-Control-Max-Age: 0', false);
                 header('Access-Control-Allow-Origin: *', false);
                 //header('Access-Control-Allow-Credentials: true');
                 header('Access-Control-Allow-Methods: GET, POST, PUT, PATCH, HEAD, OPTIONS, DELETE', false);
                 header('Access-Control-Allow-Headers: Access-Control-Allow-Headers, Origin, Accept, X-Requested-With, Content-Type, Access-Control-Request-Method, Access-Control-Request-Headers, Xhr-Version', false);
-                header('Content-Encoding: utf-8');
                 $this->set_response_header();
                 
                 switch (gettype($params)) {
@@ -314,7 +333,7 @@ class PHPRoll extends \Application\Request
                 header('Cache-Control: must-revalidate');
                 $this->set_response_header();
 
-                if ( is_resource($params['file']) ) {
+                if ( is_array($params) && isset($params['file']) && is_resource($params['file']) ) {
                     fseek($params['file'], 0);
                     fpassthru($params['file']);
                     fclose($params['file']);
@@ -329,15 +348,16 @@ class PHPRoll extends \Application\Request
                 header('X-XSS-Protection: 1; mode=block');
                 header('X-Content-Type-Options: nosniff');
                 header('Content-Type: text/html; charset=utf-8');
-                header('Content-Encoding: utf-8');
 
+                if (!is_array($params)) $params = [];
                 $pattern = isset($params['pattern']) ? $params['pattern'] : 'index.phtml';
                 if ( $pattern ) {
                     try {
                         $context = $this->context($pattern, $params);
                     } catch (\Application\ContextException $e) {
+                        http_response_code(404);
                         $params['error'] = $e->getMessage();
-                        $context = $this->context($this->cfg->get('404','index.phtml'), $params);
+                        $context = $this->context($this->cfg->get('404','404.phtml'), $params);
                     }
                     $this->set_response_header();
                 }
@@ -347,21 +367,21 @@ class PHPRoll extends \Application\Request
             default:
 //                header('Content-Description: ' . \Application\PHPRoll::FRAMEWORK . ' '. \Application\PHPRoll::VERSION, false);
                 header('Content-Type: text/xml; charset=utf-8');
-                header('Content-Encoding: utf-8');
                 header('Access-Control-Allow-Origin: *');
                 header('Referer-Policy: origin-when-cross-origin');
                 header('Strict-Transport-Security: max-age=86400');
                 header('X-XSS-Protection: 1; mode=block');
                 header('X-Content-Type-Options: nosniff');
                 header('Timing-Allow-Origin: *');
+                if (!is_array($params)) $params = [];
                 $pattern = $params['file'] ?? $params['pattern'] ?? null;
                 if ( $pattern ) {
                     try {
                         $context = $this->context($pattern, $params);
-                        
                     } catch (\Application\ContextException $e) {
+                        http_response_code(404);
                         $params['error'] = $e->getMessage();
-                        $context = $this->context($this->cfg->get('404','index.phtml'), $params);
+                        $context = $this->context($this->cfg->get('404','404.phtml'), $params);
                     }
                 }
                 $this->set_response_header();
@@ -374,17 +394,19 @@ class PHPRoll extends \Application\Request
      * @function crash
      * Crash handler
      *
-     * @param \Exception $e
+     * @param \Throwable $e
      *
      */
-    function crash(\Exception $e){
-        if (is_a($this, 'View'))
-        {
+    function crash(\Throwable $e){
+        error_log(get_class($e) . ': ' . $e->getMessage() . ' in ' . $e->getFile() . ':' . $e->getLine());
+        if ($this->query_type === '@') {
+            // XHR-запрос: отвечаем JSON
             echo $this->response('json', ['result' => 'error', 'code' => 500, 'message' => $e->getMessage()]);
             exit;
         } else {
-            $is_view = 1;
+            $is_view = $this->query_type === '#' ? 2 : 1;
             $this->response_header['Action-Status'] = 'SYSTEM ERROR';
+            if (!headers_sent()) http_response_code(500);
             \Application\IO::console_error($e, [1=>['<script>','</script>'],2=>['{%','%}'],3=>['<%','%>']][$is_view]);
         }
     }

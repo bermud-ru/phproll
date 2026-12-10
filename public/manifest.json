@@ -19,22 +19,22 @@
       "sizes": "192x192"
     },
     {
-      "src": "/icons/apple-touch-icon–180x180.png",
+      "src": "/icons/apple-touch-icon-180x180.png",
       "type": "image/png",
       "sizes": "180x180"
     },
     {
-      "src": "/icons/apple-touch-icon–152x152.png",
+      "src": "/icons/apple-touch-icon-152x152.png",
       "type": "image/png",
       "sizes": "152x152"
     },
     {
-      "src": "/icons/apple-touch-icon–120x120.png",
+      "src": "/icons/apple-touch-icon-120x120.png",
       "type": "image/png",
       "sizes": "120x120"
     },
     {
-      "src": "/icons/apple-touch-icon–76x76.png",
+      "src": "/icons/apple-touch-icon-76x76.png",
       "type": "image/png",
       "sizes": "76x76"
     },
@@ -59,9 +59,11 @@
       "sizes": "150x150"
     }
   ],
-  "related_applications": [{
-    "platform": "web"
-  }],
+  "related_applications": [
+    {
+      "platform": "web"
+    }
+  ],
   "author": {
     "name": "Andrey Novikov",
     "website": "https://novikov.be",
