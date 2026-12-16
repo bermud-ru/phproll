@@ -1,10 +1,10 @@
-<?php // Тест CLI::fork(FORK_INFINITY|FORK_EXCHANGE): php tests/fork_exchange_test.php [builtin|with-socket] (пути к пакетам поправьте под своё окружение)
+<?php // Тест CLI::fork(FORK_INFINITY|FORK_EXCHANGE): php tests/fork_exchange_test.php [builtin|with-socket] (путь к phpsocket для режима with-socket: переменная PHPSOCKET_DIR)
 
 // usage: php fork_test.php [with-socket|builtin]
 error_reporting(-1); ini_set('display_errors', 1);
 $mode = $argv[1] ?? 'builtin';
 spl_autoload_register(function($c) use ($mode){
-  $roots = ['/home/claude/phproll-master'] + ($mode === 'with-socket' ? [1 => '/home/claude/phpsocket-main'] : []);
+  $roots = [dirname(__DIR__)] + ($mode === 'with-socket' ? [1 => getenv('PHPSOCKET_DIR') ?: dirname(__DIR__, 2) . '/phpsocket-master'] : []);
   foreach ($roots as $r) { $p = $r.'/'.str_replace('\\','/',$c).'.php'; if (is_file($p)) { require $p; return; } }
 });
 use Application\CLI;

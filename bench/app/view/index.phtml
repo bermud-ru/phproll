@@ -1,0 +1,7 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>bench <?= $this->cfg->version ?></title></head>
+<body>
+<?php for ($i = 1; $i <= 100; $i++): ?>
+<p><?= $i ?>: <?= htmlspecialchars(sprintf('Строка %05d <&>', $i * 7919 % 10007)) ?></p>
+<?php endfor ?>
+</body></html>

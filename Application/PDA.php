@@ -47,6 +47,8 @@ class PDA
     public function __construct($dsn, array $opt = [])
     {
      
+        // $dsn: строка DSN либо ['dsn'=>..., 'username'=>..., 'passwd'=>..., 'PDO'=>[...]] — так пароль не попадает в строку DSN
+        if (is_array($dsn)) { $opt = $dsn + $opt; $dsn = $dsn['dsn'] ?? null; }
         if (empty($dsn)) throw new \Exception('\Application\PDA - необходимо указать параметры подключения!');
       
         try {
@@ -117,7 +119,10 @@ class PDA
      */
     final static function queryParams(string $query): array
     {
-        preg_match_all('/:([a-zA-Z]+[a-zA-Z0-9\._]*)/', $query, $v);
+        // строковые литералы и приведения типов PostgreSQL (::text, ::int[]) именованными параметрами не являются:
+        // раньше "g::text" давало ложный параметр :text, и stmt() молча не выполнял запрос
+        $query = preg_replace("/'(?:[^']|'')*'/", "''", $query) ?? $query;
+        preg_match_all('/(?<!:):([a-zA-Z][a-zA-Z0-9\._]*)/', $query, $v);
         if (isset($v[1])) return array_flip($v[1]);
         return [];
     }
@@ -146,6 +151,26 @@ class PDA
             }, $query);
         }
         return $keys;
+    }
+
+    /**
+     * Безопасный SQL-литерал для значений, которые where() подставляет в текст запроса
+     * (операторы [] , & , &^). Числа остаются числами, остальное — строка в кавычках
+     * с удвоением кавычек, null -> NULL.
+     *
+     * @param mixed $v
+     * @return string
+     */
+    final static function sqlLiteral($v): string
+    {
+        if ($v === null) return 'NULL';
+        if (is_bool($v)) return $v ? '1' : '0';
+        if (is_int($v)) return (string) $v;
+        if (is_float($v)) return is_finite($v) ? rtrim(rtrim(sprintf('%.14F', $v), '0'), '.') : 'NULL';
+        if (is_object($v) || is_array($v)) $v = json_encode($v, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $v = (string) $v;
+        if (preg_match('/^-?\d{1,18}$/', $v)) return $v;
+        return "'" . self::pg_escape_string($v) . "'";
     }
 
     /**
@@ -200,13 +225,20 @@ class PDA
 
                     switch ( trim($exp[1]) ) {
                         case '[]': ;
-                            $val = array_key_exists($k, $vals) ? \Application\Parameter::ize($vals[$k],  \PDO::NULL_EMPTY_STRING  | self::OBJECT_STRINGIFY | self::ARRAY_STRINGIFY | self::QUERY_ARRAY_SEQUENCE) : ":$key";
+                            // значения попадают в текст запроса — каждый элемент экранируется (раньше шли как есть: SQL-инъекция)
+                            if (array_key_exists($k, $vals)) {
+                                $list = is_array($vals[$k]) ? $vals[$k] : explode(',', (string) $vals[$k]);
+                                $list = array_values(array_filter($list, function ($x) { return $x !== null && $x !== ''; }));
+                                $val = count($list) ? implode(',', array_map([self::class, 'sqlLiteral'], $list)) : 'NULL';
+                            } else {
+                                $val = ":$key";
+                            }
                             return  "$c $glue $key_original IN ($val)";
                         case '!^': ;
                             if ($params == null) { unset( $where[$key]); } else { unset($params[$key]); }
                             return "$c $glue $key_original IS NOT NULL";
                         case '&^': ; // ( <параметр> == Parameter::ize(...) OR <параметр> is null )
-                            $val = array_key_exists($k, $vals) ? \Application\Parameter::ize($vals[$k], \PDO::NULL_EMPTY_STRING  | self::OBJECT_STRINGIFY | self::ARRAY_STRINGIFY) : 0;
+                            $val = array_key_exists($k, $vals) ? self::sqlLiteral(\Application\Parameter::ize($vals[$k], \PDO::NULL_EMPTY_STRING  | self::OBJECT_STRINGIFY | self::ARRAY_STRINGIFY)) : '0';
                             return "$c $glue ($key_original = $val OR $key_original IS NULL)";
                         case '$^': ; // если пусто подставить <параметр> is null а если есть значение то значение
                             $val = array_key_exists($k, $vals) ? \Application\Parameter::ize($vals[$k], \PDO::NULL_EMPTY_STRING  | self::OBJECT_STRINGIFY | self::ARRAY_STRINGIFY) : null;
@@ -224,12 +256,13 @@ class PDA
                         case '~*': ;
                             return "$c $glue $key_original ILIKE :$key";
                         case '&': ;
-                            $val = array_key_exists($k, $vals) ? \Application\Parameter::ize($vals[$k], \PDO::NULL_EMPTY_STRING | self::OBJECT_STRINGIFY | self::ARRAY_STRINGIFY) : 0;
+                            // битовая маска — только целое (раньше строка подставлялась в SQL как есть)
+                            $val = array_key_exists($k, $vals) ? intval(\Application\Parameter::ize($vals[$k], \PDO::NULL_EMPTY_STRING | self::OBJECT_STRINGIFY | self::ARRAY_STRINGIFY)) : 0;
                             if ($params == null) { unset( $where[$key]); } else { unset($params[$key]); }
                             return "$c $glue $key_original & $val = $val";
                         case '==': ;
                             return "$c $glue LOWER($key_original) = LOWER(:$key)";
-                        case '++': ;
+                        case '++': ; // ВНИМАНИЕ: значение — готовый SQL-фрагмент (raw), используйте только с доверенными данными
                             $val = array_key_exists($k, $vals) ? \Application\Parameter::ize($vals[$k], \PDO::NULL_EMPTY_STRING | self::OBJECT_STRINGIFY | self::ARRAY_STRINGIFY) : ":$key";
                             if ($params == null) { unset( $where[$key]); } else { unset($params[$key]); }
                             return "$c $glue $val";
@@ -279,7 +312,8 @@ class PDA
     public function stmt(string $sql, array $params=[], array $opt = []): \PDOStatement
     {
         $stmt = $this->prepare($sql, $opt['PDO'] ?? $this->opt);
-        if ($keys = self::queryParams($sql)) {
+        // пустой набор параметров — обычный запрос: он обязан выполниться (раньше уходил в «пакетную» ветку без итераций и молча пропускался)
+        if ($params !== [] && ($keys = self::queryParams($sql))) {
             if (\Application\Parameter::is_assoc($params)) {
                 foreach (array_intersect_key($params, $keys) as $k => $v) {
                     $stmt->bindValue(':' . str_replace('.','_', $k), \Application\Parameter::ize($v, \PDO::NULL_EMPTY_STRING | self::OBJECT_STRINGIFY | self::ARRAY_STRINGIFY));

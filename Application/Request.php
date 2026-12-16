@@ -200,6 +200,55 @@ abstract class Request
      * @param \Throwable $e
      * @return mixed
      */
+    /**
+     * Текст ошибки, который можно показать клиенту.
+     * В prod — общее сообщение (исключения PDO/путей/SQL наружу не уходят),
+     * в dev/test (APPLICATION_ENV или cfg 'debug') — настоящий текст.
+     *
+     * @param \Throwable|string $e
+     * @param string $public сообщение для prod
+     * @return string
+     */
+    public function clientMessage($e, string $public = 'Internal Server Error'): string
+    {
+        $debug = false;
+        try { $debug = (bool) $this->cfg->get('debug', false); } catch (\Throwable $x) {}
+        if (!$debug && defined('APPLICATION_ENV')) $debug = in_array(APPLICATION_ENV, ['dev', 'development', 'debug', 'test', 'testing'], true);
+        return $debug ? ($e instanceof \Throwable ? $e->getMessage() : (string) $e) : $public;
+    }
+
+    /**
+     * Значение Access-Control-Allow-Origin.
+     * cfg 'cors': '*' (по умолчанию, как раньше) | 'https://host' | ['https://a', 'https://b'] | false/null — не отдавать.
+     * @return string|null
+     */
+    public function corsOrigin(): ?string
+    {
+        $cors = '*';
+        try { $cors = $this->cfg->get('cors', '*'); } catch (\Throwable $x) {}
+        if (is_string($cors) && $cors !== '') return $cors;
+        if (is_array($cors)) {
+            $o = $_SERVER['HTTP_ORIGIN'] ?? '';
+            return ($o !== '' && in_array($o, $cors, true)) ? $o : null;
+        }
+        return null;
+    }
+
+    /**
+     * Заголовки CORS для JSON-ответа. Credentials разрешаются только для конкретного origin
+     * (сочетание "*" + Allow-Credentials браузеры игнорируют).
+     */
+    protected function corsHeaders(): void
+    {
+        $o = $this->corsOrigin();
+        if ($o === null) return;
+        header('Access-Control-Allow-Origin: ' . $o, false);
+        if ($o !== '*') {
+            header('Access-Control-Allow-Credentials: true', false);
+            header('Vary: Origin', false);
+        }
+    }
+
     abstract function crash(\Throwable $e);
 
     /**

@@ -40,6 +40,7 @@ class PHPRoll extends \Application\Request
 
     public $query_type = '';
     public $ACL = null;
+    public $error = [];
 
     protected $file = null;
 
@@ -107,7 +108,8 @@ class PHPRoll extends \Application\Request
         $path = $this->cfg->get('view',__DIR__ . DIRECTORY_SEPARATOR );
 
         $param = array_values(array_filter(is_array($param) ? $param : [$param], function ($v) {
-            return is_scalar($v) && $v !== '' && $v !== '.' && $v !== '..';
+            // имя шаблона берётся в т.ч. из ключей тела запроса: допустимы только безопасные сегменты (без слэшей, '..', NUL)
+            return is_scalar($v) && $v !== '' && $v !== '.' && $v !== '..' && !preg_match('~[\\\\/\x00]|\.\.~', (string) $v);
         }));
         if (!count($param)) return $script !== null ? [$script . $ext] : [];
         if (count($param) ) {
@@ -308,8 +310,7 @@ class PHPRoll extends \Application\Request
                 header('Content-Description: json data container');
                 header('Content-Type: application/json; charset=utf-8');
                 header('Access-Control-Max-Age: 0', false);
-                header('Access-Control-Allow-Origin: *', false);
-                //header('Access-Control-Allow-Credentials: true');
+                $this->corsHeaders();
                 header('Access-Control-Allow-Methods: GET, POST, PUT, PATCH, HEAD, OPTIONS, DELETE', false);
                 header('Access-Control-Allow-Headers: Access-Control-Allow-Headers, Origin, Accept, X-Requested-With, Content-Type, Access-Control-Request-Method, Access-Control-Request-Headers, Xhr-Version', false);
                 $this->set_response_header();
@@ -401,7 +402,7 @@ class PHPRoll extends \Application\Request
         error_log(get_class($e) . ': ' . $e->getMessage() . ' in ' . $e->getFile() . ':' . $e->getLine());
         if ($this->query_type === '@') {
             // XHR-запрос: отвечаем JSON
-            echo $this->response('json', ['result' => 'error', 'code' => 500, 'message' => $e->getMessage()]);
+            echo $this->response('json', ['result' => 'error', 'code' => 500, 'message' => $this->clientMessage($e)]);
             exit;
         } else {
             $is_view = $this->query_type === '#' ? 2 : 1;
